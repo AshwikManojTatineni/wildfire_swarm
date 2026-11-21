@@ -6,12 +6,12 @@ Like the Go2 project, there are two kinds of job:
 - **Run** (`./run.sh`): one job on **one** L40S GPU. It runs the gates one after another (G1 → G3) and
   stops at the first failure.
 
-Every job writes its evidence to `~/narrow_corridor_robot/results/<jobid>_r0/` and exits non-zero if its check fails.
+Every job writes its evidence to `~/wildfire_swarm/results/<jobid>_r0/` and exits non-zero if its check fails.
 Run the steps in order.
 
 ## 0. Connect and clone (login node, light work only)
 
-Connect with `ssh torch` (off campus, use the NYU VPN; see the
+Connect with `ssh at6287@login.torch.hpc.nyu.edu` (off campus, use the NYU VPN; see the
 [Torch connection guide](https://services.rt.nyu.edu/docs/hpc/connecting_to_hpc/connecting_to_hpc/)).
 
 Clone into your home directory. Torch backs up `$HOME`, but `/scratch` is not backed up and is purged after
@@ -19,8 +19,8 @@ Clone into your home directory. Torch backs up `$HOME`, but `/scratch` is not ba
 
 ```bash
 cd $HOME
-git clone <your-repo-url> narrow_corridor_robot
-cd narrow_corridor_robot
+git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git
+cd wildfire_swarm
 ```
 
 There is nothing to configure. Jobs use the project account `torch_pr_742_general`: project 742's general
@@ -34,7 +34,7 @@ The project needs an **Active** allocation in [projects.hpc.nyu.edu](https://pro
 Only the PI can request one; ask for the **Torch** resource, which includes the L40S GPUs.
 
 Any folder name works for the clone, because the scripts find the repo from their own location. The paths
-below assume `~/narrow_corridor_robot`.
+below assume `~/wildfire_swarm`.
 
 Large data never goes in `$HOME`. Images, caches, assets and raw runs go to `/scratch/$USER/ncr_work`.
 Nothing is pip- or conda-installed into `$HOME`: all Python packages live inside the container images.
@@ -47,8 +47,8 @@ Same as the Go2 project. On the login node, in the project folder:
 ./install.sh
 ```
 
-`install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_<netid>`, e-mail to
-`<netid>@nyu.edu`). It prints `Submitted batch job <id>`, then clones the forest generator into
+`install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_at6287`, e-mail to
+`at6287@nyu.edu`). It prints `Submitted batch job <id>`, then clones the forest generator into
 `/scratch/$USER`, the way Go2 clones IsaacLab there. To follow the job:
 
 ```bash
@@ -119,8 +119,8 @@ Pass, when every one of these is true in `g3/verdict.json`:
 At the end of each run job, the Slurm log prints the video paths:
 
 ```
-== video: /home/<netid>/narrow_corridor_robot/results/<jobid>_r0/g3/overview.mp4 (12M)
-== video: /home/<netid>/narrow_corridor_robot/results/<jobid>_r0/g3/chase.mp4 (11M)
+== video: /home/at6287/wildfire_swarm/results/<jobid>_r0/g3/overview.mp4 (12M)
+== video: /home/at6287/wildfire_swarm/results/<jobid>_r0/g3/chase.mp4 (11M)
 ```
 
 `results/latest` always points to the most recent run.
@@ -134,26 +134,26 @@ At the end of each run job, the Slurm log prints the video paths:
 | `gpu_summary.json` | mean and peak GPU utilization and peak VRAM for the job |
 | `manifest.json` | node, GPU, driver, image digests, git SHA, exact command |
 
-**Option A: copy to your laptop with `scp`** (run on your laptop; uses the same `torch` SSH alias as login):
+**Option A: copy to your laptop with `scp`** (run on your laptop, same login as `ssh`):
 
 ```bash
-scp -r torch:narrow_corridor_robot/results/latest/g3 ./ncr_g3
+scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/latest/g3 ./ncr_g3
 ```
 
 or a single file:
 
 ```bash
-scp torch:narrow_corridor_robot/results/<jobid>_r0/g3/overview.mp4 .
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/<jobid>_r0/g3/overview.mp4 .
 ```
 
 For large or many files, use the data transfer node `dtn.torch.hpc.nyu.edu` instead of the login node.
 
 **Option B: Open OnDemand.** Log in to Torch Open OnDemand
 ([guide](https://services.rt.nyu.edu/docs/hpc/ood/ood_intro/)), open **Files → Home Directory →
-narrow_corridor_robot/results/<jobid>_r0/g3/**, then select `overview.mp4` and click **Download**. The browser can
+wildfire_swarm/results/<jobid>_r0/g3/**, then select `overview.mp4` and click **Download**. The browser can
 also play it directly.
 
-**Option C: VS Code Remote-SSH.** Open `~/narrow_corridor_robot/results/latest/g3/` in the Explorer, then right-click
+**Option C: VS Code Remote-SSH.** Open `~/wildfire_swarm/results/latest/g3/` in the Explorer, then right-click
 `overview.mp4` and choose **Download…**.
 
 `results/` is git-ignored, so videos and run files never end up in the repository. Each run's video pair is about 20–40 MB in

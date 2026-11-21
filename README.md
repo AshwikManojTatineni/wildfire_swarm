@@ -34,7 +34,7 @@ narrow_corridor_robot/
 Clone into your home directory: code belongs in backed-up `$HOME`, and large data goes to `/scratch`.
 
 ```bash
-cd $HOME && git clone <your-repo-url> narrow_corridor_robot && cd narrow_corridor_robot   # no config needed: account torch_pr_742_general
+cd $HOME && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && cd wildfire_swarm   # no config needed: account torch_pr_742_general
 ./install.sh                                    # CPU setup job (~1-1.5 h): images + assets (log: logs/install_<id>.out)
 ./run.sh                                        # ONE job on ONE L40S: g1_startup -> g3_scene
 ```
@@ -43,7 +43,7 @@ Results land in `results/<jobid>_r0/`, and `results/latest` points to the newest
 your laptop:
 
 ```bash
-scp -r torch:narrow_corridor_robot/results/latest/g3 ./ncr_g3
+scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/latest/g3 ./ncr_g3
 ```
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md). It covers the pass rules, Open
@@ -83,7 +83,7 @@ logs utilization and peak VRAM to `gpu_summary.json`. Torch cancels jobs with lo
 
 | Path | Contents |
 | --- | --- |
-| `$HOME/narrow_corridor_robot` | this repository and copied results (`results/`, git-ignored) |
+| `$HOME/wildfire_swarm` | this repository and copied results (`results/`, git-ignored) |
 | `/scratch/$USER/ncr_work/sif` | Apptainer images, digests and versions |
 | `/scratch/$USER/ncr_work/assets` | localized forest and Nova Carter assets, `asset_manifest.json` |
 | `/scratch/$USER/ncr_work/cache` | Kit, shader and compute caches |
