@@ -35,7 +35,7 @@ Clone into your home directory: code belongs in backed-up `$HOME`, and large dat
 
 ```bash
 cd $HOME && git clone <your-repo-url> narrow_corridor_robot && cd narrow_corridor_robot   # no config needed: account torch_pr_742_general
-./install.sh                                    # CPU setup job (~1-1.5 h): images, assets, unit tests
+./install.sh                                    # CPU setup job (~1-1.5 h): images + assets (log: logs/install_<id>.out)
 ./run.sh                                        # ONE job on ONE L40S: g1_startup -> g3_scene
 ```
 
@@ -56,9 +56,9 @@ OnDemand and VS Code downloads, and troubleshooting.
 | `install.sh` | CPU only: 10 cores, 20 GB RAM, ≤ 4 h | builds and downloads need no GPU (same as the Go2 install job) |
 | `./run.sh` | **1× L40S**, 10 cores, 32 GB RAM, time cap 25 min | G1 (containers) then G3 (scene with robots, 20 s of simulation recorded) in one allocation; the job ends as soon as G3 finishes, usually well under the cap |
 
-The job uses exactly one GPU (`--gres=gpu:1`). `install.sh` and `run.sh` refuse to submit while another of
-your project jobs (setup or run) is queued or running. That way setup never rewrites the assets while a run job
-reads them. A single gate can be run with `./run.sh g3_scene`. Host RAM is 20 GB for the
+The run job uses exactly one GPU (`--gres=gpu:1`). `run.sh` refuses to submit while another of
+your project jobs (setup or run) is queued or running. Don't start `./install.sh` while a run job
+is running, since setup rewrites the assets it reads. A single gate can be run with `./run.sh g3_scene`. Host RAM is 20 GB for the
 start-up checks (Go2 sizing). The job requests 32 GB because the forest scene needs NVIDIA's minimum host RAM
 for Isaac Sim 5.1.
 
@@ -89,7 +89,7 @@ logs utilization and peak VRAM to `gpu_summary.json`. Torch cancels jobs with lo
 | `/scratch/$USER/ncr_work/cache` | Kit, shader and compute caches |
 | `/scratch/$USER/ncr_work/runs/<job>_r<n>` | per-job source snapshot, manifest, full logs |
 
-Scratch is purged after 60 days without access. `./install.sh` (or `./install.sh --assets-only`) rebuilds it
+Scratch is purged after 60 days without access. `./install.sh` rebuilds it
 from the pinned sources. No conda or pip environments are created in `$HOME`: every Python dependency is
 inside the container images.
 

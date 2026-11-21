@@ -41,52 +41,42 @@ Nothing is pip- or conda-installed into `$HOME`: all Python packages live inside
 
 ## 1. Setup job (CPU only, about 1–1.5 h)
 
-Run these on the login node, in the same terminal:
+Same as the Go2 project. On the login node, in the project folder:
 
 ```bash
 ./install.sh
 ```
 
-It prints the job ID and the exact command to follow the job, for example:
+`install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_<netid>`, e-mail to
+`<netid>@nyu.edu`). It prints `Submitted batch job <id>`, then clones the forest generator into
+`/scratch/$USER`, the way Go2 clones IsaacLab there. To follow the job:
 
+```bash
+squeue --me
+tail -F logs/install_<id>.out
 ```
-Submitted setup job 4815162. Follow it (Ctrl+C stops watching, not the job):
-  tail -F /scratch/<netid>/ncr_work/slurm_logs/install_4815162.out
-```
 
-Paste that `tail -F` line to watch the job live.
+`install.slurm` holds every job setting in its `#SBATCH` header (account `torch_pr_742_general`,
+10 CPUs, 20 GB, 4 h, no partition). On a CPU compute node it:
 
-- While the job is queued (`squeue --me` shows `PD`), the log file doesn't exist yet. `tail -F` waits for it.
-- Ctrl+C only stops the viewer; the job keeps running.
-- You can log out and check the same file later with `less`.
-
-The setup job does the following, all on a CPU compute node:
-
-1. Pulls `nvcr.io/nvidia/isaac-sim:5.1.0`.
+1. Pulls `nvcr.io/nvidia/isaac-sim:5.1.0` into `/scratch/$USER/ncr_work/sif`.
 2. Builds `isaac_pegasus.sif` (Isaac Sim + Pegasus v5.1.0) and `humble_ws.sif` (ROS 2 Humble + usd-core) with `--fakeroot`.
-3. Clones the forest generator at its pinned commit.
-4. Exports the seeded forest. About 600 MB, mostly textures.
-5. Downloads the Nova Carter robot and everything it references from the Isaac Sim 5.1 asset library. About 820 files, 425 MB.
-6. Runs the unit tests.
+3. Exports the seeded forest (about 600 MB, mostly textures) and downloads the Nova Carter robot from the
+   Isaac Sim 5.1 asset library (about 820 files, 425 MB) into `/scratch/$USER/ncr_work/assets`.
 
-The summary is written to `results/install_<jobid>/summary.json`.
-
-| Problem | Fix |
-| --- | --- |
-| Exit code 3 | `--fakeroot` is not available. Contact hpc@nyu.edu. |
-| The pull is denied | Put an NGC API key in `NGC_API_KEY` in `config/torch.env`. |
-| Scratch was purged, or `config/mission.yaml` changed | `./install.sh --assets-only` |
+Images that already exist are skipped, so rerunning `./install.sh` only redoes the asset step. Errors
+go to `logs/install_<id>.err`.
 
 ## 2. Run the gates (one job, one L40S)
 
 ```bash
 ./run.sh                    # g1_startup -> g3_scene, same GPU, stops at first failure
 squeue --me                 # PD = queued, R = running
-tail -F /scratch/$USER/ncr_work/slurm_logs/run_<jobid>.out   # run.sh prints this exact line
+tail -F /scratch/$USER/ncr_work/slurm_logs/run_<jobid>.out   # run.sh prints this line
 ```
 
-To rerun a single gate, use `./run.sh g3_scene`. While one of your project jobs (setup or run) is queued or
-running, `install.sh` and `run.sh` won't submit another. The sections below give each gate's pass rule.
+To rerun a single gate, use `./run.sh g3_scene`. While one of your project jobs is queued or
+running, `run.sh` won't submit another. The sections below give each gate's pass rule.
 
 **How long it runs.** G3 simulates exactly 20 s (`video_seconds` in `config/mission.yaml`), writes the two
 videos and exits. The job ends right then and frees the GPU. `--time` is only a safety cap (10 min for G1,
