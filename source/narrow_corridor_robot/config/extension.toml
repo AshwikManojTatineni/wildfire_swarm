@@ -1,0 +1,24 @@
+[package]
+
+# Semantic Versioning is used: https://semver.org/
+version = "0.2.0"
+
+# Description
+category = "isaaclab"
+readme  = "README.md"
+
+title = "Narrow Corridor High Speed Robot"
+author = "Ashwik Manoj Tatineni"
+maintainer = "Ashwik Manoj Tatineni"
+description = "Multi-robot (1 UAV + 4 UGV) navigation and wildfire response in a forest, Isaac Lab 2.3 direct MARL task"
+repository = "https://github.com/AshwikManojTatineni/wildfire_swarm.git"
+keywords = ["isaaclab", "multi-agent", "navigation", "swarm"]
+
+[dependencies]
+"isaaclab" = {}
+"isaaclab_assets" = {}
+"isaaclab_rl" = {}
+"isaaclab_tasks" = {}
+
+[[python.module]]
+name = "narrow_corridor_robot"

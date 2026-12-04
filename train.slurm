@@ -1,0 +1,92 @@
+#!/bin/bash
+
+#SBATCH --requeue
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=10
+#SBATCH --mem=20GB
+#SBATCH --time=02:00:00
+#SBATCH --gres=gpu:1
+#SBATCH --mail-type=END,FAIL
+#SBATCH --account=torch_pr_742_tandon_advanced
+#SBATCH --output=logs/train_%j.out
+#SBATCH --error=logs/train_%j.err
+
+set -euo pipefail
+
+# Usage:
+#   ./train.sh smoke            random-action rollout + top-down video (checks the setup)
+#   ./train.sh                  MAPPO training, then a rollout video of the trained policy
+#   ./train.sh train --max_iterations 500 --num_envs 1024   extra args go to train.py
+
+MODE="${1:-train}"
+[ "$#" -gt 0 ] && shift
+export APPTAINERENV_TRAIN_ARGS="$*"
+export APPTAINERENV_MODE="$MODE"
+export APPTAINERENV_TASK="Isaac-NCR-Swarm-Direct-v0"
+
+# -------------------------------
+# Hardcode your cluster paths
+# -------------------------------
+PROJECT_DIR="${SLURM_SUBMIT_DIR}"
+SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif"
+
+# Isaac Sim container paths
+DOCKER_ISAACSIM_ROOT_PATH="/isaac-sim"
+DOCKER_USER_HOME="/root"
+
+# Node-local cache & execution
+NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
+CACHE_ROOT="${NODE_TMP}/docker-isaac-sim-$SLURM_JOB_ID"
+mkdir -p \
+  "${CACHE_ROOT}/cache/kit" \
+  "${CACHE_ROOT}/cache/ov" \
+  "${CACHE_ROOT}/cache/pip" \
+  "${CACHE_ROOT}/cache/glcache" \
+  "${CACHE_ROOT}/cache/computecache" \
+  "${CACHE_ROOT}/logs" \
+  "${CACHE_ROOT}/data" \
+  "${CACHE_ROOT}/documents" \
+  "${CACHE_ROOT}/kit-data"
+
+export APPTAINER_TMPDIR="${NODE_TMP}"
+export APPTAINER_CACHEDIR="${NODE_TMP}/apptainer-cache"
+
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+
+apptainer exec \
+  --nv --containall \
+  --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N \
+  -B "${CACHE_ROOT}/kit-data:${DOCKER_ISAACSIM_ROOT_PATH}/kit/data:rw" \
+  -B "${CACHE_ROOT}/cache/kit:${DOCKER_ISAACSIM_ROOT_PATH}/kit/cache:rw" \
+  -B "${CACHE_ROOT}/cache/ov:${DOCKER_USER_HOME}/.cache/ov:rw" \
+  -B "${CACHE_ROOT}/cache/pip:${DOCKER_USER_HOME}/.cache/pip:rw" \
+  -B "${CACHE_ROOT}/cache/glcache:${DOCKER_USER_HOME}/.cache/nvidia/GLCache:rw" \
+  -B "${CACHE_ROOT}/cache/computecache:${DOCKER_USER_HOME}/.nv/ComputeCache:rw" \
+  -B "${CACHE_ROOT}/logs:${DOCKER_USER_HOME}/.nvidia-omniverse/logs:rw" \
+  -B "${CACHE_ROOT}/data:${DOCKER_USER_HOME}/.local/share/ov/data:rw" \
+  -B "${CACHE_ROOT}/documents:${DOCKER_USER_HOME}/Documents:rw" \
+  -B "${PROJECT_DIR}:/workspace/run:rw" \
+  "${SIF_IMAGE}" bash -lc '
+set -euo pipefail
+cd /workspace/run
+ISAACLAB=/workspace/isaaclab/isaaclab.sh
+
+# Install the project package into the container Python (as in the Go2 project).
+# The image is read-only, so PYTHONPATH also points at the source in case pip cannot write.
+export PYTHONPATH="/workspace/run/source/narrow_corridor_robot${PYTHONPATH:+:$PYTHONPATH}"
+$ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/source/narrow_corridor_robot \
+  || echo "pip install skipped; using PYTHONPATH"
+
+if [ "$MODE" = "smoke" ]; then
+  # No training: random actions, 600 steps, top-down video of env 0
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 600 --headless
+else
+  $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --headless
+fi
+'
+
+rm -rf "${CACHE_ROOT}"
+echo "Videos:"
+find "${PROJECT_DIR}/logs" -name "*.mp4" -mmin -180 -print 2>/dev/null || true

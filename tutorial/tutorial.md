@@ -1,171 +1,108 @@
-# Tutorial: running the Narrow Corridor High Speed Robot project on Torch
+# Tutorial: running the wildfire swarm on Torch
 
-Like the Go2 project, there are two kinds of job:
+As in the Go2 project, there are two jobs:
 
-- **Setup** (`./install.sh`): one CPU-only job that builds the containers and prepares the assets.
-- **Run** (`./run.sh`): one job on **one** L40S GPU. It runs the gates one after another (G1 → G3) and
-  stops at the first failure.
-
-Every job writes its evidence to `~/wildfire_swarm/results/<jobid>_r0/` and exits non-zero if its check fails.
-Run the steps in order.
+- **Install** (`./install.sh`): a CPU-only job that pulls the Isaac Lab 2.3.2 container once.
+- **Train** (`./train.sh`): a one-GPU job that trains the swarm with MAPPO and then records a video
+  of the trained policy. `./train.sh smoke` skips training and records random actions, which is a
+  quick check that everything loads.
 
 ## 0. Connect and clone (login node, light work only)
 
-Connect with `ssh at6287@login.torch.hpc.nyu.edu` (off campus, use the NYU VPN; see the
-[Torch connection guide](https://services.rt.nyu.edu/docs/hpc/connecting_to_hpc/connecting_to_hpc/)).
-
-Clone into your home directory. Torch backs up `$HOME`, but `/scratch` is not backed up and is purged after
-60 days without access.
+Connect with `ssh at6287@login.torch.hpc.nyu.edu`. Off campus, connect to the NYU VPN first; see the
+[Torch connection guide](https://services.rt.nyu.edu/docs/hpc/connecting_to_hpc/connecting_to_hpc/).
 
 ```bash
-cd $HOME
-git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git wildfire_swarm
+cd ~
+git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git
 cd wildfire_swarm
 ```
 
-There is nothing to configure. Jobs use the project account `torch_pr_742_tandon_advanced` (slurm_account_name of project 742).
-Its GPUs are A100/H100/H200, which have no RT cores; Isaac Sim's renderer needs RT cores, so the video step may fail on this account.
-It is set as `slurm.account` in `config/runtime.yaml` and in the `#SBATCH` headers. The scripts print the account when they submit
-(`Slurm account: ...`). To use a different account, set `SLURM_ACCOUNT` in `config/torch.env`, which is created automatically on the first run.
+There is nothing to configure. Both jobs use the account `torch_pr_742_tandon_advanced`, set in the
+`#SBATCH` headers of `install.slurm` and `train.slurm`. Code and results stay in `~/wildfire_swarm`.
+The container image goes to `/scratch/$USER/ncr_work`, which is not backed up and is purged after
+60 days without access. If it is purged, run `./install.sh` again.
 
-The project needs an **Active** allocation in [projects.hpc.nyu.edu](https://projects.hpc.nyu.edu) first.
-Only the PI can request one; ask for the **Torch** resource, which includes the L40S GPUs.
-
-Any folder name works for the clone, because the scripts find the repo from their own location. The paths
-below assume `~/wildfire_swarm`.
-
-Large data never goes in `$HOME`. Images, caches, assets and raw runs go to `/scratch/$USER/ncr_work`.
-Nothing is pip- or conda-installed into `$HOME`: all Python packages live inside the container images.
-
-## 1. Setup job (CPU only, about 1–1.5 h)
-
-Same as the Go2 project. On the login node, in the project folder:
+## 1. Install (CPU only, about 20-40 min)
 
 ```bash
 ./install.sh
-```
-
-`install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_at6287`, e-mail to
-`at6287@nyu.edu`). It prints `Submitted batch job <id>`, then clones the forest generator into
-`/scratch/$USER`, the way Go2 clones IsaacLab there. To follow the job:
-
-```bash
-squeue --me
+squeue --me                        # PD = queued, R = running
 tail -F logs/install_<id>.out
 ```
 
-`install.slurm` holds every job setting in its `#SBATCH` header (account `torch_pr_742_tandon_advanced`,
-10 CPUs, 20 GB, 4 h, no partition). On a CPU compute node it:
+`install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_at6287`, e-mail to
+`at6287@nyu.edu`). On a CPU node, the job pulls `nvcr.io/nvidia/isaac-lab:2.3.2` into
+`/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif`. If the image is already there, the job skips the pull
+and finishes in seconds. The last line of the log lists the `.sif` file and its size (about 15-20 GB).
 
-1. Pulls `nvcr.io/nvidia/isaac-sim:5.1.0` into `/scratch/$USER/ncr_work/sif`.
-2. Builds `isaac_pegasus.sif` (Isaac Sim + Pegasus v5.1.0) and `humble_ws.sif` (ROS 2 Humble + usd-core) with `--fakeroot`.
-3. Exports the seeded forest (about 600 MB, mostly textures) and downloads the Nova Carter robot from the
-   Isaac Sim 5.1 asset library (about 820 files, 425 MB) into `/scratch/$USER/ncr_work/assets`.
-
-Images that already exist are skipped, so rerunning `./install.sh` only redoes the asset step. Errors
-go to `logs/install_<id>.err`.
-
-## 2. Run the gates (one job, one L40S)
+## 2. Smoke test (one GPU, about 10 min)
 
 ```bash
-./run.sh                    # g1_startup -> g3_scene, same GPU, stops at first failure
-squeue --me                 # PD = queued, R = running
-tail -F /scratch/$USER/ncr_work/slurm_logs/run_<jobid>.out   # run.sh prints this line
+./train.sh smoke
+tail -F logs/train_<id>.out
 ```
 
-To rerun a single gate, use `./run.sh g3_scene`. While one of your project jobs is queued or
-running, `run.sh` won't submit another. The sections below give each gate's pass rule.
+This job:
 
-**How long it runs.** G3 simulates exactly 20 s (`video_seconds` in `config/mission.yaml`), writes the two
-videos and exits. The job ends right then and frees the GPU. `--time` is only a safety cap (10 min for G1,
-15 min for G3, 25 min total) so that a hung simulator never holds the GPU.
+1. prints the GPU it got (`nvidia-smi`);
+2. installs the project package inside the container;
+3. builds 16 forests;
+4. runs 600 steps (60 s of simulated time) with random actions;
+5. writes the top-down video.
 
-The very first run is the slowest, because Isaac Sim compiles its shaders once and caches them in
-`/scratch/$USER/ncr_work/cache`. If that first job hits the cap (`sacct` shows `TIMEOUT`), run
-`./run.sh` again: the cache is kept and later starts are much faster.
+The video is drawn from logged positions and the fire grid, so the job never needs the RTX renderer.
+That is why any Torch GPU works, including A100, H100 and H200, which have no RT cores.
 
-### G1: container startup
+**Pass:** the job ends `COMPLETED`, and `logs/train_<id>.out` contains
+`[INFO] top-down video: .../topdown.mp4 (600 frames)` followed by the path under `Videos:`.
+In the video you should see:
 
-Pass: `results/<job>_r0/g1/summary.json` shows:
-- `isaac_python` 3.11.x
-- `pegasus_import: true`
-- `iris_in_robots: true`
+- trunks as dark dots;
+- two red fire cells that grow and spread;
+- the orange UAV;
+- four white ground robots with heading lines, moving randomly.
 
-`g1/humble.txt` shows Python 3.10 and the Nav2, robot_localization and rtabmap_odom prefixes.
-
-There is no separate GPU-check gate. `manifest.json` records the allocated GPU and driver for every job,
-G3 can only render with a working GPU, and Torch itself warns about idle GPU allocations.
-
-### G3: forest and robots, with video
-
-This step loads the forest, the Iris (parked on the takeoff patch) and one Nova Carter from local files
-only. It runs at 240 Hz physics and 60 Hz rendering, drives the Carter 4 m along the corridor and records
-two 20 s videos.
-
-Pass, when every one of these is true in `g3/verdict.json`:
-
-| Rule | Condition |
-| --- | --- |
-| `offline_ok` | no composed layer or asset path is remote |
-| `terrain_collider_ok`, `trunk_collider_ok` | the raycasts hit the terrain and a tree trunk |
-| `rates_ok` | mean physics step is 1/240 s, with 4 physics steps per render |
-| `carter_drove_ok` | the Carter moves ≥ 2 m forward, drifts ≤ 0.5 m sideways and doesn't fall |
-| `video_ok` | at least 90 % of the expected frames are in both videos |
-
-## 3. Getting the simulation video and results
-
-At the end of each run job, the Slurm log prints the video paths:
-
-```
-== video: /home/at6287/wildfire_swarm/results/<jobid>_r0/g3/overview.mp4 (12M)
-== video: /home/at6287/wildfire_swarm/results/<jobid>_r0/g3/chase.mp4 (11M)
-```
-
-`results/latest` always points to the most recent run.
-
-| File | Contents |
-| --- | --- |
-| `g3/overview.mp4` | wide shot of the corridor, Carter and Iris |
-| `g3/chase.mp4` | camera following the Carter |
-| `g3/still_*.png` | first and middle frames |
-| `g3/verdict.json`, `g3/stage_report.json` | pass rules, measured values, timing, Carter joints and pose |
-| `gpu_summary.json` | mean and peak GPU utilization and peak VRAM for the job |
-| `manifest.json` | node, GPU, driver, image digests, git SHA, exact command |
-
-**Option A: copy to your laptop with `scp`** (run on your laptop; uses the same login host as `ssh`):
+## 3. Train (one GPU, 2 h cap)
 
 ```bash
-scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/latest/g3 ./ncr_g3
+./train.sh                                        # 512 environments, MAPPO
+./train.sh train --num_envs 1024 --max_iterations 2000   # extra args go to train.py
 ```
 
-or a single file:
+skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`. After
+training, the same job loads the newest checkpoint, runs 600 steps with 16 environments and saves
+`logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4`.
+
+If training hits the 2 h cap (`sacct` shows `TIMEOUT`), the checkpoints written so far are kept.
+Lower `--max_iterations`, or watch the reward curve first:
 
 ```bash
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/<jobid>_r0/g3/overview.mp4 .
+# on a Torch compute or OnDemand session with the container, or after copying logs/ to your laptop
+tensorboard --logdir logs/skrl/ncr_swarm
 ```
 
-For large or many files, use the data transfer node `dtn.torch.hpc.nyu.edu` instead of the login node.
+## 4. Getting the video
 
-**Option B: Open OnDemand.** Log in to Torch Open OnDemand
-([guide](https://services.rt.nyu.edu/docs/hpc/ood/ood_intro/)), open **Files → Home Directory →
-wildfire_swarm/results/<jobid>_r0/g3/**, then select `overview.mp4` and click **Download**. The browser can
-also play it directly.
+Run on your laptop (same login host as `ssh`):
 
-**Option C: VS Code Remote-SSH.** Open `~/wildfire_swarm/results/latest/g3/` in the Explorer, then right-click
-`overview.mp4` and choose **Download…**.
+```bash
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4 .
+```
 
-`results/` is git-ignored, so videos and run files never end up in the repository. Each run's video pair is about 20–40 MB in
-`$HOME` (50 GB quota). Check your usage with `myquota`, and delete old `results/<jobid>_r0/` folders you no
-longer need.
+The `Videos:` lines at the end of `logs/train_<id>.out` give the exact path. You can also use
+[Open OnDemand](https://services.rt.nyu.edu/docs/hpc/ood/ood_intro/): go to **Files → Home Directory →
+wildfire_swarm/logs/skrl/ncr_swarm/**, then use **Download**. In VS Code Remote-SSH, right-click the
+file and choose **Download…**.
+
+`logs/` is git-ignored. Delete old runs when you no longer need them (`myquota` shows home usage).
 
 ## Where to look when something fails
 
 | What | Where |
 | --- | --- |
-| Slurm output | `/scratch/$USER/ncr_work/slurm_logs/run_<jobid>.out` (gates are marked `== gate ... start/exit`) |
-| Child process logs | `results/<job>_r0/*.log.tail`; full logs in `ncr_work/runs/<job>_r0/logs/` |
-| Exact code that ran | `ncr_work/runs/<job>_r0/src/` (snapshot of the committed `HEAD`) |
-| Job state and exit reason | `sacct -j <jobid> --format=JobID,State,ExitCode,Elapsed,MaxRSS,ReqTRES` |
-
-If a job shows `CANCELLED` and `gpu_summary.json` shows low `util_mean_pct`, Torch's low-GPU-utilization
-policy cancelled it (L40S nodes: cancel below 50 %, warning below 70 %).
+| Job output and errors | `logs/train_<id>.out`, `logs/train_<id>.err` |
+| Job state and exit reason | `sacct -j <id> --format=JobID,State,ExitCode,Elapsed,MaxRSS,ReqTRES` |
+| `Invalid account` | the project allocation is not active yet; check [projects.hpc.nyu.edu](https://projects.hpc.nyu.edu) |
+| `No such file ... isaac-lab_2.3.2.sif` | run `./install.sh` first (or again, if scratch was purged) |
+| `CANCELLED` with low GPU use | Torch cancels jobs that leave the GPU idle; increase `--num_envs` |

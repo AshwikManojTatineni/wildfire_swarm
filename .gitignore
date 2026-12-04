@@ -1,9 +1,6 @@
-config/torch.env
 *.sif
-runs/
-results/
+logs/
 __pycache__/
 *.egg-info/
 .venv/
 .pytest_cache/
-logs/

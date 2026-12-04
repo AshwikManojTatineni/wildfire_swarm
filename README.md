@@ -1,109 +1,90 @@
-# Narrow Corridor High Speed Robot: Isaac Sim 5.1
+# Narrow Corridor High Speed Robot: wildfire swarm in Isaac Lab
 
-One thermal Pegasus Iris UAV and four Nova Carter AMRs respond to wildfire hotspots in a procedurally
-generated forest. The stack is Isaac Sim 5.1.0, Pegasus Simulator v5.1.0 and an external ROS 2 Humble
-environment. Everything runs in Apptainer on NYU Torch L40S nodes.
+One thermal UAV and four ground robots work as a team in a generated forest. The UAV searches for
+hotspots and the ground robots drive to them, stop, and suppress the fire. All five agents are
+trained together with multi-agent PPO (MAPPO, skrl) in Isaac Lab 2.3.2 (Isaac Sim 5.1.0), using
+hundreds of parallel forests on one GPU.
 
-The cluster workflow (separate setup and runtime jobs, immutable images, staged source, persistent
-caches, per-job results) follows the ROB6323 Go2 project.
+The task runs headless with physics only, so no RTX rendering is needed and it works on any Torch
+GPU (A100, H100, H200, L40S). The sensors are Warp ray-casters against the forest mesh. Instead of a
+camera, the video is a top-down view drawn from the logged simulation state.
+
+The cluster workflow follows the ROB6323 Go2 project: `install.sh`/`install.slurm` pull the container
+once, and `train.sh`/`train.slurm` train the policy and then record a video.
 
 ## Repository structure
 
 ```
 wildfire_swarm/
-├── install.sh / install.slurm      # CPU setup job: pull Isaac Sim 5.1.0, build images, prepare assets
-├── run.sh / run.slurm              # L40S runtime job: snapshot source, manifest, run the gates in order, copy results
-├── config/
-│   ├── runtime.yaml                # image/Pegasus pins, rates, DDS, Slurm sizes
-│   ├── mission.yaml                # forest, corridor, spawns, robots, video
-│   └── torch.env.example           # optional overrides (account, scratch path, e-mail)
-├── containers/
-│   ├── isaac_pegasus.def           # Isaac Sim 5.1.0 + Pegasus v5.1.0
-│   ├── humble_ws.def               # ROS 2 Humble + Nav2, robot_localization, rtabmap_odom
-│   └── fastdds_udp.xml             # UDPv4-only Fast DDS profile shared by both
-├── scripts/
-│   ├── cluster/                    # env, Apptainer wrappers, supervisor, manifest, asset preparation
-│   └── gates/                      # g1_startup, g3_scene
-├── source/narrow_corridor_robot/          # python package (forest exporter, asset mirror; later sensors, fire, mission)
-├── tests/                          # local unit tests
-└── tutorial/tutorial.md            # step-by-step cluster walkthrough
+├── install.sh / install.slurm        # CPU job: pull the Isaac Lab 2.3.2 container into /scratch
+├── train.sh / train.slurm            # 1-GPU job: smoke test, or MAPPO training + rollout video
+├── scripts/skrl/
+│   ├── train.py                      # Isaac Lab's skrl trainer (+ this project's task import)
+│   └── play.py                       # rollout (trained or random) + top-down video
+├── source/narrow_corridor_robot/
+│   └── narrow_corridor_robot/tasks/direct/swarm/
+│       ├── swarm_env_cfg.py          # scene, sensors, rates, rewards
+│       ├── swarm_env.py              # multi-agent env: control, sensing, fire, rewards, resets
+│       ├── forest.py                 # forest terrain tile (ground + trunks, one mesh)
+│       ├── fire.py                   # fire spread / suppression grid, one per env, on the GPU
+│       ├── mission.py                # LiDAR ranges, thermal readings, shared map
+│       ├── topdown.py                # top-down video frames
+│       └── agents/                   # skrl MAPPO / IPPO configs
+├── tests/                            # local unit tests (no simulator needed)
+└── tutorial/tutorial.md              # step-by-step Torch walkthrough
 ```
+
+## The task
+
+| | UAV (`uav`) | Ground robots (`ugv_0..3`) |
+| --- | --- | --- |
+| Body | 0.3 m sphere, gravity off, altitude hold at 10 m | 0.35 m x 0.4 m cylinder, 30 kg |
+| Action (2) | horizontal velocity, up to 4 m/s | forward speed up to 2 m/s, yaw rate up to 1.5 rad/s |
+| Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view) | 36-ray 2D LiDAR, 10 m range |
+| Observation | position, velocity, 25 thermal readings, 8 x 8 shared map | position, velocity, heading, 36 ranges, 8 x 8 shared map |
+
+- **Forest:** each environment sits on a 40 x 40 m tile with a 6 m clearing in the middle and
+  0.01-0.04 trees/m² around it. There are 64 different tiles.
+- **Fire:** a 1 m grid per environment. Two cells ignite at least 9 m from the centre, and fire
+  spreads to neighbouring cells once per second.
+- **Shared map:** the UAV's thermal readings and what the ground robots see within 3 m.
+- **Suppression:** a ground robot moving slower than 0.3 m/s reduces fire within 3 m by 0.5
+  intensity per second.
+- **Team reward:** fire suppressed, new hotspots found, getting closer to known hotspots,
+  collisions, time, and a bonus when the fire is out.
+- **Episode end:** the fire is out, or a robot leaves its tile or flips, or 90 s pass.
+- **Rates:** physics runs at 240 Hz, policy decisions at 10 Hz, and the sensors update at 10 Hz.
 
 ## Quick start on Torch
 
-Clone into your home directory: code belongs in backed-up `$HOME`, and large data goes to `/scratch`.
-
 ```bash
-cd $HOME && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git wildfire_swarm && cd wildfire_swarm   # no config needed: account torch_pr_742_tandon_advanced
-./install.sh                                    # CPU setup job (~1-1.5 h): images + assets (log: logs/install_<id>.out)
-./run.sh                                        # ONE job on ONE L40S: g1_startup -> g3_scene
+ssh at6287@login.torch.hpc.nyu.edu
+cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && cd wildfire_swarm
+./install.sh          # once: pulls the container to /scratch/$USER/ncr_work (CPU job)
+./train.sh smoke      # ~10 min: random actions, checks everything loads, writes a video
+./train.sh            # MAPPO training (2 h cap), then a video of the trained policy
 ```
 
-Results land in `results/<jobid>_r0/`, and `results/latest` points to the newest one. To copy the videos to
-your laptop:
+Videos are written to `logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4`. Copy one to your laptop with:
 
 ```bash
-scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/latest/g3 ./ncr_g3
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4 .
 ```
 
-The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md). It covers the pass rules, Open
-OnDemand and VS Code downloads, and troubleshooting.
+The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 
 ## Cluster resources
 
-| Job | Request | Why |
-| --- | --- | --- |
-| `install.sh` | CPU only: 10 cores, 20 GB RAM, ≤ 4 h | builds and downloads need no GPU (same as the Go2 install job) |
-| `./run.sh` | **1× L40S**, 10 cores, 32 GB RAM, time cap 25 min | G1 (containers) then G3 (scene with robots, 20 s of simulation recorded) in one allocation; the job ends as soon as G3 finishes, usually well under the cap |
-
-The run job uses exactly one GPU (`--gres=gpu:1`). `run.sh` refuses to submit while another of
-your project jobs (setup or run) is queued or running. Don't start `./install.sh` while a run job
-is running, since setup rewrites the assets it reads. A single gate can be run with `./run.sh g3_scene`. Host RAM is 20 GB for the
-start-up checks (Go2 sizing). The job requests 32 GB because the forest scene needs NVIDIA's minimum host RAM
-for Isaac Sim 5.1.
-
-To use that one GPU efficiently:
-- the unused default viewport is not rendered, only the two recording cameras;
-- video is encoded on a background CPU thread, so the simulation loop never waits;
-- the shader cache persists in scratch, so only the first run pays the shader compile;
-- the job releases the GPU as soon as a gate fails.
-
-`--mem` is host RAM. GPU memory is not requested: each job gets one whole L40S (48 GB VRAM). The L40S is the
-right Torch GPU because Isaac Sim needs RT cores, which A100, H100, H200 and B200 lack.
-
-| Scene | Estimated VRAM |
+| Job | Request |
 | --- | --- |
-| G3 scene | ~10 GB |
-| Full four-AMR mission | ~16 GB |
+| `install.sh` | CPU only: 10 cores, 20 GB RAM, 2 h cap |
+| `train.sh` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
 
-These estimates assume forest models are USD-instanced, so each tree mesh is stored once. Every GPU job
-logs utilization and peak VRAM to `gpu_summary.json`. Torch cancels jobs with low GPU utilization.
+Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 512 parallel environments.
+Change that with `./train.sh train --num_envs 1024`. Extra arguments go straight to `train.py`.
 
-## Storage
-
-| Path | Contents |
-| --- | --- |
-| `$HOME/wildfire_swarm` | this repository and copied results (`results/`, git-ignored) |
-| `/scratch/$USER/ncr_work/sif` | Apptainer images, digests and versions |
-| `/scratch/$USER/ncr_work/assets` | localized forest and Nova Carter assets, `asset_manifest.json` |
-| `/scratch/$USER/ncr_work/cache` | Kit, shader and compute caches |
-| `/scratch/$USER/ncr_work/runs/<job>_r<n>` | per-job source snapshot, manifest, full logs |
-
-Scratch is purged after 60 days without access. `./install.sh` rebuilds it
-from the pinned sources. No conda or pip environments are created in `$HOME`: every Python dependency is
-inside the container images.
-
-## Local checks (workstation)
+## Local tests
 
 ```bash
-python3 -m pip install pyyaml pytest usd-core numpy
-make check
+python -m pytest -q      # forest, fire, sensing/map and video code; needs numpy, torch, trimesh, pillow, imageio
 ```
-
-The setup job also runs the unit tests on Torch, inside `humble_ws.sif`.
-
-## Pinned versions
-
-`nvcr.io/nvidia/isaac-sim:5.1.0`; Pegasus Simulator `v5.1.0` (`644da37e`); forest generator
-[joevento/Nvidia-Isaac-Sim-Procedual-Forest-Generator](https://github.com/joevento/Nvidia-Isaac-Sim-Procedual-Forest-Generator)
-(`9e5fcbe3`, MIT); `osrf/ros:humble-desktop`. See [config/runtime.yaml](config/runtime.yaml).

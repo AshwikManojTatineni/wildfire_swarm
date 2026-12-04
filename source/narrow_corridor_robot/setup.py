@@ -1,23 +1,36 @@
-"""Installation script for the 'narrow_corridor_robot' python package.
+"""Installation script for the 'narrow_corridor_robot' python package."""
 
-Inside the cluster jobs the package is used from the read-only source snapshot via
-PYTHONPATH (scripts/cluster/isaac_exec.sh). For local development and tests:
+import os
 
-    pip install -e source/narrow_corridor_robot
-"""
-from setuptools import find_packages, setup
+import toml
+from setuptools import setup
 
+# Obtain the extension data from the extension.toml file
+EXTENSION_PATH = os.path.dirname(os.path.realpath(__file__))
+# Read the extension.toml file
+EXTENSION_TOML_DATA = toml.load(os.path.join(EXTENSION_PATH, "config", "extension.toml"))
+
+# Minimum dependencies required prior to installation
+INSTALL_REQUIRES = [
+    "psutil",
+]
+
+# Installation operation
 setup(
     name="narrow_corridor_robot",
-    version="0.1.0",
-    description="Forest wildfire response with a Pegasus Iris UAV and Nova Carter AMRs in Isaac Sim 5.1",
-    packages=find_packages(),
-    install_requires=["numpy", "pyyaml"],
-    python_requires=">=3.10",
+    packages=["narrow_corridor_robot"],
+    author=EXTENSION_TOML_DATA["package"]["author"],
+    maintainer=EXTENSION_TOML_DATA["package"]["maintainer"],
+    url=EXTENSION_TOML_DATA["package"]["repository"],
+    version=EXTENSION_TOML_DATA["package"]["version"],
+    description=EXTENSION_TOML_DATA["package"]["description"],
+    keywords=EXTENSION_TOML_DATA["package"]["keywords"],
+    install_requires=INSTALL_REQUIRES,
     license="BSD-3-Clause",
+    include_package_data=True,
+    python_requires=">=3.10",
     classifiers=[
         "Natural Language :: English",
-        "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Isaac Sim :: 5.1.0",
     ],
