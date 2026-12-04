@@ -3,7 +3,7 @@
 One thermal UAV and four ground robots work as a team in a generated forest. The UAV searches for
 hotspots and the ground robots drive to them, stop, and suppress the fire. All five agents are
 trained together with multi-agent PPO (MAPPO, skrl) in Isaac Lab 2.3.2 (Isaac Sim 5.1.0), using
-hundreds of parallel forests on one GPU.
+thousands of parallel forests on one GPU.
 
 The task runs headless with physics only, so no RTX rendering is needed and it works on any Torch
 GPU (A100, H100, H200, L40S). The sensors are Warp ray-casters against the forest mesh. Instead of a
@@ -80,8 +80,8 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | `install.sh` | CPU only: 10 cores, 20 GB RAM, 2 h cap |
 | `train.sh` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
 
-Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 512 parallel environments.
-Change that with `./train.sh train --num_envs 1024`. Extra arguments go straight to `train.py`.
+Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 4096 parallel environments (the smoke test 2048), enough to keep the GPU busy: Torch cancels GPU jobs below 50-60 % utilization.
+Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight to `train.py`.
 
 ## Local tests
 

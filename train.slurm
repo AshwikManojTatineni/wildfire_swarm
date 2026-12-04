@@ -17,7 +17,7 @@ set -euo pipefail
 # Usage:
 #   ./train.sh smoke            random-action rollout + top-down video (checks the setup)
 #   ./train.sh                  MAPPO training, then a rollout video of the trained policy
-#   ./train.sh train --max_iterations 500 --num_envs 1024   extra args go to train.py
+#   ./train.sh train --max_iterations 500 --num_envs 8192   extra args go to train.py
 
 MODE="${1:-train}"
 [ "$#" -gt 0 ] && shift
@@ -79,11 +79,12 @@ $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/sou
   || echo "pip install skipped; using PYTHONPATH"
 
 if [ "$MODE" = "smoke" ]; then
-  # No training: random actions, 600 steps, top-down video of env 0
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 600 --headless
+  # No training: random actions, 600 steps, top-down video of env 0.
+  # 2048 envs keep the GPU busy (Torch cancels jobs with low GPU utilization).
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
 else
   $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --headless
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 2048 --steps 600 --headless
 fi
 '
 

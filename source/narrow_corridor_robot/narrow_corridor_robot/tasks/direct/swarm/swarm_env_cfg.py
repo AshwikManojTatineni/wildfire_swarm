@@ -82,7 +82,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     state_space = -1  # centralised critic sees all observations concatenated
 
     sim: SimulationCfg = SimulationCfg(dt=1 / 240, render_interval=decimation)
-    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=512, env_spacing=TILE, replicate_physics=True)
+    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=4096, env_spacing=TILE, replicate_physics=True)
 
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",

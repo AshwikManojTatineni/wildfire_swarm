@@ -47,7 +47,7 @@ This job:
 
 1. prints the GPU it got (`nvidia-smi`);
 2. installs the project package inside the container;
-3. builds 16 forests;
+3. builds 2048 forests (enough work to keep the GPU busy);
 4. runs 600 steps (60 s of simulated time) with random actions;
 5. writes the top-down video.
 
@@ -66,12 +66,12 @@ In the video you should see:
 ## 3. Train (one GPU, 2 h cap)
 
 ```bash
-./train.sh                                        # 512 environments, MAPPO
-./train.sh train --num_envs 1024 --max_iterations 2000   # extra args go to train.py
+./train.sh                                        # 4096 environments, MAPPO
+./train.sh train --num_envs 8192 --max_iterations 2000   # extra args go to train.py
 ```
 
 skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`. After
-training, the same job loads the newest checkpoint, runs 600 steps with 16 environments and saves
+training, the same job loads the newest checkpoint, runs 600 steps with 2048 environments and saves
 `logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4`.
 
 If training hits the 2 h cap (`sacct` shows `TIMEOUT`), the checkpoints written so far are kept.
