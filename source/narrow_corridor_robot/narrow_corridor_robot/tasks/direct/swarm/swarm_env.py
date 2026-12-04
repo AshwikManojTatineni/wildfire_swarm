@@ -1,9 +1,3 @@
-"""Wildfire swarm: a thermal UAV finds hotspots, four ground robots drive there and suppress them.
-
-Agents: ``uav`` (commands horizontal velocity, holds altitude) and ``ugv_0..3`` (forward speed and
-yaw rate). Robots are force-driven rigid bodies. All agents share one team reward:
-suppressed fire, newly detected hotspots, approach to known hotspots, collisions and time.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -21,7 +15,7 @@ from . import mission
 from .fire import FireGrid
 from .swarm_env_cfg import MAP_POOL, NUM_UGV, TILE, UGV_NAMES, SwarmEnvCfg
 
-HOT = 0.1  # intensity above which a mapped cell counts as a hotspot
+HOT = 0.1
 
 
 class SwarmEnv(DirectMARLEnv):
@@ -31,7 +25,7 @@ class SwarmEnv(DirectMARLEnv):
         super().__init__(cfg, render_mode, **kwargs)
         E, dev = self.num_envs, self.device
         self.fire = FireGrid(E, TILE, cfg.fire_cell, dev, spread_prob=cfg.fire_spread_prob)
-        self.map_heat = torch.zeros_like(self.fire.intensity)        # shared map of observed fire
+        self.map_heat = torch.zeros_like(self.fire.intensity)
         self.uav_cmd = torch.zeros(E, 2, device=dev)
         self.ugv_cmd = torch.zeros(E, NUM_UGV, 2, device=dev)
         self._uav_mass = cfg.uav.spawn.mass_props.mass
@@ -41,7 +35,6 @@ class SwarmEnv(DirectMARLEnv):
                             ("removed", "new_hot", "approach", "collisions", "fire_out", "out_of_bounds", "flipped")}
         self._frames, self._trunks = [], None
 
-    # ------------------------------------------------------------------ scene
     def _setup_scene(self):
         self.uav = RigidObject(self.cfg.uav)
         self.ugvs = [RigidObject(getattr(self.cfg, f"ugv_{i}")) for i in range(NUM_UGV)]
@@ -62,7 +55,6 @@ class SwarmEnv(DirectMARLEnv):
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
 
-    # ------------------------------------------------------------------ control
     def _pre_physics_step(self, actions: dict[str, torch.Tensor]) -> None:
         self.uav_cmd = actions["uav"].clamp(-1.0, 1.0) * self.cfg.uav_max_speed
         a = torch.stack([actions[n] for n in UGV_NAMES], dim=1).clamp(-1.0, 1.0)
@@ -70,41 +62,37 @@ class SwarmEnv(DirectMARLEnv):
 
     def _apply_action(self) -> None:
         k = self.cfg.vel_gain
-        # UAV: horizontal velocity tracking, altitude hold, no rotation
         d = self.uav.data
         vz_des = 1.0 * (self._origins()[:, 2] + self.cfg.uav_altitude - d.root_pos_w[:, 2])
         v_des = torch.cat([self.uav_cmd, vz_des.unsqueeze(1)], dim=1)
         force = self._uav_mass * k * (v_des - d.root_lin_vel_w)
         torque = -0.1 * k * d.root_ang_vel_w
         self.uav.set_external_force_and_torque(force.unsqueeze(1), torque.unsqueeze(1), is_global=True)
-        # UGVs: unicycle (forward speed, yaw rate) tracked with planar force and yaw torque
         for i, ugv in enumerate(self.ugvs):
             d = ugv.data
             yaw = d.heading_w
             v_des = self.ugv_cmd[:, i, 0:1] * torch.stack([torch.cos(yaw), torch.sin(yaw)], dim=1)
             force = torch.zeros(self.num_envs, 3, device=self.device)
             force[:, :2] = self._ugv_mass * k * (v_des - d.root_lin_vel_w[:, :2])
-            torque = -self._ugv_inertia * k * d.root_ang_vel_w                 # damp roll / pitch
+            torque = -self._ugv_inertia * k * d.root_ang_vel_w
             torque[:, 2] = self._ugv_inertia * k * (self.ugv_cmd[:, i, 1] - d.root_ang_vel_w[:, 2])
             ugv.set_external_force_and_torque(force.unsqueeze(1), torque.unsqueeze(1), is_global=True)
 
-    # ------------------------------------------------------------------ sensing helpers
     def _origins(self) -> torch.Tensor:
         return self._terrain.env_origins
 
     def _ugv_local(self) -> torch.Tensor:
-        pos = torch.stack([u.data.root_pos_w for u in self.ugvs], dim=1)    # (E, 4, 3)
+        pos = torch.stack([u.data.root_pos_w for u in self.ugvs], dim=1)
         return pos - self._origins().unsqueeze(1)
 
     def _lidar(self) -> torch.Tensor:
         return torch.stack(
             [mission.lidar_ranges(l.data.ray_hits_w, l.data.pos_w, l.cfg.max_distance) for l in self.lidars], dim=1
-        )                                                                     # (E, 4, 36)
+        )
 
     def _thermal(self):
         return mission.thermal_readings(self.fire, self.thermal.data.ray_hits_w, self._origins())
 
-    # ------------------------------------------------------------------ mission step (once per env step)
     def _mission_step(self) -> None:
         dt, t = self.step_dt, self._step_terms
         self.fire.step(dt)
@@ -113,7 +101,6 @@ class SwarmEnv(DirectMARLEnv):
         dwell = speed < self.cfg.dwell_speed
         t["removed"] = self.fire.suppress(ugv[..., :2], dwell, self.cfg.suppress_radius, self.cfg.suppress_rate * dt)
 
-        # shared map: UAV thermal rays, plus what the ground robots see around themselves
         readings, flat, valid = self._thermal()
         t["new_hot"] = mission.update_map(self.map_heat, readings, flat, valid, HOT).float()
         near = ((self.fire.centers.view(1, 1, *self.fire.centers.shape) - ugv[..., None, None, :2]).norm(dim=-1)
@@ -138,7 +125,6 @@ class SwarmEnv(DirectMARLEnv):
         if self.cfg.record_video:
             self._record_frame()
 
-    # ------------------------------------------------------------------ MARL interface
     def _get_observations(self) -> dict[str, torch.Tensor]:
         origins = self._origins()
         heat_map = F.adaptive_max_pool2d(self.map_heat.unsqueeze(1), MAP_POOL).flatten(1)
@@ -184,7 +170,7 @@ class SwarmEnv(DirectMARLEnv):
         self.uav.write_root_velocity_to_sim(zeros_vel, env_ids)
 
         spin = torch.rand(k, device=self.device) * 2 * torch.pi
-        for i, ugv in enumerate(self.ugvs):        # spread on a 2.5 m circle in the clearing, random heading
+        for i, ugv in enumerate(self.ugvs):
             a = spin + i * 2 * torch.pi / NUM_UGV
             pose = torch.zeros(k, 7, device=self.device)
             pose[:, 0] = origins[:, 0] + 2.5 * torch.cos(a)
@@ -199,7 +185,6 @@ class SwarmEnv(DirectMARLEnv):
         self.uav_cmd[env_ids] = 0.0
         self.ugv_cmd[env_ids] = 0.0
 
-    # ------------------------------------------------------------------ top-down video of env 0
     def _record_frame(self) -> None:
         from .topdown import render_frame
 
@@ -217,7 +202,6 @@ class SwarmEnv(DirectMARLEnv):
         ))
 
     def _scan_trunks(self):
-        """Trunk positions on env 0's tile: dense downward rays against the terrain mesh, hits above 1 m."""
         from isaaclab.utils.warp import raycast_mesh
 
         o = self._origins()[0]

@@ -1,4 +1,3 @@
-"""Sensor post-processing and shared map."""
 import math
 
 import torch
@@ -18,10 +17,10 @@ def test_lidar_misses_become_max_range():
 
 def test_thermal_sees_ground_fire_but_not_through_trunks_or_misses():
     g = grid()
-    g.intensity[0, 5, 5] = 0.8                                     # cell centre (0.5, 0.5) env-local
+    g.intensity[0, 5, 5] = 0.8
     origins = torch.tensor([[100.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     hits = torch.tensor([
-        [[100.5, 0.5, 0.0], [100.5, 0.5, 6.0], [float("inf")] * 3],   # ground, trunk top, miss
+        [[100.5, 0.5, 0.0], [100.5, 0.5, 6.0], [float("inf")] * 3],
         [[0.5, 0.5, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
     ])
     r, flat, valid = mission.thermal_readings(g, hits, origins)
@@ -37,8 +36,8 @@ def test_update_map_counts_only_new_hot_cells():
     valid = torch.tensor([[True, True], [False, False]])
     assert mission.update_map(m, readings, flat, valid, thr=0.1).tolist() == [1, 0]
     assert m[0, 5, 5] == 0.8
-    assert mission.update_map(m, readings, flat, valid, thr=0.1).tolist() == [0, 0]   # already known
-    readings[0, 0] = 0.0                                                              # seen extinguished
+    assert mission.update_map(m, readings, flat, valid, thr=0.1).tolist() == [0, 0]
+    readings[0, 0] = 0.0
     mission.update_map(m, readings, flat, valid, thr=0.1)
     assert m[0, 5, 5] == 0.0
 
@@ -46,7 +45,7 @@ def test_update_map_counts_only_new_hot_cells():
 def test_nearest_hotspot_distance():
     g = grid()
     m = torch.zeros(2, 10, 10)
-    m[0, 5, 5] = 0.9                                                # centre (0.5, 0.5)
+    m[0, 5, 5] = 0.9
     xy = torch.tensor([[[3.5, 4.5]], [[0.0, 0.0]]])
     d = mission.nearest_hotspot_dist(m, g.centers, xy, thr=0.1)
     assert math.isclose(d[0, 0].item(), 5.0, rel_tol=1e-6) and math.isinf(d[1, 0].item())

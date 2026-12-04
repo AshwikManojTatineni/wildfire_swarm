@@ -1,12 +1,6 @@
 # Adapted from Isaac Lab v2.3.2 scripts/reinforcement_learning/skrl/play.py (BSD-3-Clause,
 # Copyright (c) 2022-2026, The Isaac Lab Project Developers).
-"""Run the swarm task with a trained skrl policy (or random actions) and save a top-down video.
 
-The video is drawn from logged states, so it needs no RTX renderer and works on any GPU.
-
-    play.py --task Isaac-NCR-Swarm-Direct-v0 --random --num_envs 16 --steps 600 --headless
-    play.py --task Isaac-NCR-Swarm-Direct-v0 --algorithm MAPPO --num_envs 16 --steps 600 --headless
-"""
 import argparse
 import sys
 
@@ -26,7 +20,6 @@ sys.argv = [sys.argv[0]] + hydra_args
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
-"""Rest everything follows."""
 
 import os
 import time
@@ -37,8 +30,8 @@ from skrl.utils.runner.torch import Runner
 
 from isaaclab_rl.skrl import SkrlVecEnvWrapper
 
-import isaaclab_tasks  # noqa: F401
-import narrow_corridor_robot.tasks  # noqa: F401  (registers Isaac-NCR-Swarm-Direct-v0)
+import isaaclab_tasks
+import narrow_corridor_robot.tasks
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
@@ -91,7 +84,7 @@ def main(env_cfg, experiment_cfg: dict):
                 actions = {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in agents}
             obs, _, _, _, _ = env.step(actions)
 
-    env.close()  # writes the top-down video
+    env.close()
 
 
 if __name__ == "__main__":

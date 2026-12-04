@@ -1,4 +1,3 @@
-"""Top-down frame renderer (no GPU rendering needed) and MP4 writer."""
 import numpy as np
 
 from conftest import topdown
@@ -13,7 +12,6 @@ def frame(**kw):
 
 
 def to_px(xy, size=40.0, px=400):
-    """World (env-local) metres -> image (row, col); +y is up in the image."""
     return int((size / 2 - xy[1]) / size * px), int((xy[0] + size / 2) / size * px)
 
 
@@ -24,7 +22,7 @@ def test_frame_shape_and_dtype():
 
 def test_burning_cell_is_red_and_cold_cell_is_not():
     fire = np.zeros((40, 40))
-    fire[30, 30] = 1.0                       # cell centre at (10.5, 10.5) m
+    fire[30, 30] = 1.0
     f = frame(fire=fire)
     r, c = to_px((10.5, 10.5))
     red = f[r, c]

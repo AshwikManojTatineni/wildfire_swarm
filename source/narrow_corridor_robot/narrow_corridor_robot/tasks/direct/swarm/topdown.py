@@ -1,10 +1,3 @@
-"""Top-down video of one environment, drawn from logged state (no RTX rendering needed).
-
-A100/H100/H200 GPUs have no RT cores, so Isaac Sim cannot render camera video there. Instead the
-environment logs positions and the fire grid every step and this module draws the frames:
-fire intensity (red), cells seen by the UAV's thermal rays (blue tint), trunks (dark green), the
-UAV (orange) and the four UGVs (white, with a heading line).
-"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,11 +12,10 @@ UGV = (240, 240, 240)
 
 
 def render_frame(fire, size_m, trunks, uav_xy, ugv_xy, ugv_yaw, seen=None, px=480, caption=""):
-    """Return an (px, px, 3) uint8 image. Grids are [ix, iy] over env-local x, y in [-size/2, size/2)."""
     n = fire.shape[0]
     scale = px / size_m
 
-    def to_img(x, y):  # env-local metres -> image (col, row), +y up
+    def to_img(x, y):
         return (x + size_m / 2) * scale, (size_m / 2 - y) * scale
 
     rgb = np.empty((n, n, 3), dtype=np.float32)
@@ -32,7 +24,7 @@ def render_frame(fire, size_m, trunks, uav_xy, ugv_xy, ugv_yaw, seen=None, px=48
         rgb[:, :, 2] += 60.0 * np.clip(seen, 0, 1)
     f = np.clip(fire, 0, 1)[..., None]
     rgb = rgb * (1 - f) + np.array([230.0, 40.0, 20.0]) * f
-    img_grid = np.rot90(rgb.astype(np.uint8))               # [ix, iy] -> image rows top = +y
+    img_grid = np.rot90(rgb.astype(np.uint8))
     img = Image.fromarray(np.ascontiguousarray(img_grid)).resize((px, px), Image.NEAREST)
     draw = ImageDraw.Draw(img)
 
@@ -54,7 +46,7 @@ def render_frame(fire, size_m, trunks, uav_xy, ugv_xy, ugv_yaw, seen=None, px=48
 
 
 def write_video(frames, path, fps: int = 10) -> None:
-    import imageio.v2 as imageio  # provided in the Isaac Lab container (moviepy dependency)
+    import imageio.v2 as imageio
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     imageio.mimwrite(str(path), frames, fps=fps, codec="libx264", quality=7, macro_block_size=8)

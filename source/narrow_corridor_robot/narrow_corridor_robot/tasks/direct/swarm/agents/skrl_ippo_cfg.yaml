@@ -6,11 +6,9 @@
 seed: 42
 
 
-# Models are instantiated using skrl's model instantiator utility
-# https://skrl.readthedocs.io/en/latest/api/utils/model_instantiators.html
 models:
   separate: False
-  policy:  # see gaussian_model parameters
+  policy:
     class: GaussianMixin
     clip_actions: False
     clip_log_std: True
@@ -23,7 +21,7 @@ models:
         layers: [256, 128, 64]
         activations: elu
     output: ACTIONS
-  value:  # see deterministic_model parameters
+  value:
     class: DeterministicMixin
     clip_actions: False
     network:
@@ -34,15 +32,11 @@ models:
     output: ONE
 
 
-# Rollout memory
-# https://skrl.readthedocs.io/en/latest/api/memories/random.html
 memory:
   class: RandomMemory
-  memory_size: -1  # automatically determined (same as agent:rollouts)
+  memory_size: -1
 
 
-# IPPO agent configuration (field names are from IPPO_DEFAULT_CONFIG)
-# https://skrl.readthedocs.io/en/latest/api/multi_agents/ippo.html
 agent:
   class: IPPO
   rollouts: 24
@@ -69,7 +63,6 @@ agent:
   kl_threshold: 0.0
   rewards_shaper_scale: 1.0
   time_limit_bootstrap: False
-  # logging and checkpoint
   experiment:
     directory: "ncr_swarm"
     experiment_name: ""
@@ -77,8 +70,6 @@ agent:
     checkpoint_interval: auto
 
 
-# Sequential trainer
-# https://skrl.readthedocs.io/en/latest/api/trainers/sequential.html
 trainer:
   class: SequentialTrainer
   timesteps: 24000

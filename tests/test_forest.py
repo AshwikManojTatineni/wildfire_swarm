@@ -1,4 +1,3 @@
-"""Forest tile generator: one Isaac Lab sub-terrain = flat ground + tree-trunk cylinders."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -25,7 +24,7 @@ def test_origin_is_tile_center_on_ground():
     meshes, origin = forest_tile(0.5, cfg())
     assert origin.tolist() == [20.0, 20.0, 0.0]
     ground = meshes[0]
-    assert ground.bounds[1][2] == pytest.approx(0.0)                  # top of the ground slab at z = 0
+    assert ground.bounds[1][2] == pytest.approx(0.0)
     assert ground.bounds[0][:2].tolist() == [0.0, 0.0] and ground.bounds[1][:2].tolist() == [40.0, 40.0]
 
 

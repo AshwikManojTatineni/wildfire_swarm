@@ -1,4 +1,3 @@
-"""Vectorised fire grid (torch): one grid per parallel environment, env-local metres."""
 import math
 
 import pytest
@@ -23,11 +22,11 @@ def ignite_center(g, env=0):
 def test_one_tick_spreads_only_to_four_neighbours():
     g = grid()
     ignite_center(g)
-    g.step(1.0)                                   # exactly one spread tick
+    g.step(1.0)
     burning = g.burning()[0]
     expected = {(5, 5), (4, 5), (6, 5), (5, 4), (5, 6)}
     assert {tuple(i) for i in burning.nonzero().tolist()} == expected
-    assert not g.burning()[1].any()               # other environment untouched
+    assert not g.burning()[1].any()
 
 
 def test_spread_needs_fuel():
@@ -42,20 +41,20 @@ def test_suppress_inside_radius_only_and_keeps_history():
     g = grid()
     g.intensity[0] = 0.8
     g.ever[0] = True
-    xy = torch.tensor([[[0.5, 0.5]], [[0.0, 0.0]]])      # env-local metres; cell (5,5) centre is (0.5, 0.5)
+    xy = torch.tensor([[[0.5, 0.5]], [[0.0, 0.0]]])
     active = torch.tensor([[True], [False]])
     removed = g.suppress(xy, active, radius=1.0, amount=1.0)
     assert removed[0] > 0 and removed[1] == 0
-    assert g.intensity[0, 5, 5] == 0.0 and g.intensity[0, 4, 5] == 0.0     # centre and 1 m neighbour
-    assert g.intensity[0, 0, 0] == pytest.approx(0.8)                       # far corner untouched
-    assert g.ever[0].all()                                                   # ever-ignited history kept
+    assert g.intensity[0, 5, 5] == 0.0 and g.intensity[0, 4, 5] == 0.0
+    assert g.intensity[0, 0, 0] == pytest.approx(0.8)
+    assert g.ever[0].all()
 
 
 def test_extinguish_below_threshold():
     g = grid()
     g.intensity[0, 5, 5] = 0.15
     g.suppress(torch.tensor([[[0.5, 0.5]], [[0.0, 0.0]]]), torch.tensor([[True], [False]]), radius=0.5, amount=0.1)
-    assert g.intensity[0, 5, 5] == 0.0                                       # 0.05 < 0.1 -> out
+    assert g.intensity[0, 5, 5] == 0.0
 
 
 def test_sample_points_and_out_of_bounds():
@@ -69,7 +68,7 @@ def test_heat_cools_with_time_constant():
     g = grid(spread_prob=0.0, cool_tau_s=5.0)
     g.heat[0, 2, 2] = 1.0
     for _ in range(500):
-        g.step(0.01)                                                         # 5 s, nothing burning
+        g.step(0.01)
     assert g.heat[0, 2, 2] == pytest.approx(math.exp(-1.0), rel=0.02)
 
 
@@ -81,7 +80,7 @@ def test_reset_only_given_envs_and_ignites_outside_clearing():
     assert (g.intensity[0] == 0.3).all()
     lit = g.burning()[1].nonzero().float()
     assert len(lit) == 2
-    centers = lit + 0.5 - 20.0                                                # cell centre in env-local metres
+    centers = lit + 0.5 - 20.0
     assert (centers.norm(dim=1) >= 8.0).all()
 
 

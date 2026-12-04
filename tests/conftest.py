@@ -1,8 +1,3 @@
-"""Load the pure-Python modules (forest, fire, topdown, mission) straight from their files.
-
-Importing the package normally registers Isaac Lab tasks, which needs Isaac Lab; these modules
-only need numpy / trimesh / torch / pillow, so the tests load them directly.
-"""
 import importlib.util
 import sys
 from pathlib import Path

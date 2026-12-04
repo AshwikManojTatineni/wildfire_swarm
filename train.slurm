@@ -14,10 +14,6 @@
 
 set -euo pipefail
 
-# Usage:
-#   ./train.sh smoke            random-action rollout + top-down video (checks the setup)
-#   ./train.sh                  MAPPO training, then a rollout video of the trained policy
-#   ./train.sh train --max_iterations 500 --num_envs 8192   extra args go to train.py
 
 MODE="${1:-train}"
 [ "$#" -gt 0 ] && shift
@@ -25,17 +21,12 @@ export APPTAINERENV_TRAIN_ARGS="$*"
 export APPTAINERENV_MODE="$MODE"
 export APPTAINERENV_TASK="Isaac-NCR-Swarm-Direct-v0"
 
-# -------------------------------
-# Hardcode your cluster paths
-# -------------------------------
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif"
 
-# Isaac Sim container paths
 DOCKER_ISAACSIM_ROOT_PATH="/isaac-sim"
 DOCKER_USER_HOME="/root"
 
-# Node-local cache & execution
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
 CACHE_ROOT="${NODE_TMP}/docker-isaac-sim-$SLURM_JOB_ID"
 mkdir -p \
@@ -72,15 +63,11 @@ set -euo pipefail
 cd /workspace/run
 ISAACLAB=/workspace/isaaclab/isaaclab.sh
 
-# Install the project package into the container Python (as in the Go2 project).
-# The image is read-only, so PYTHONPATH also points at the source in case pip cannot write.
 export PYTHONPATH="/workspace/run/source/narrow_corridor_robot${PYTHONPATH:+:$PYTHONPATH}"
 $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/source/narrow_corridor_robot \
   || echo "pip install skipped; using PYTHONPATH"
 
 if [ "$MODE" = "smoke" ]; then
-  # No training: random actions, 600 steps, top-down video of env 0.
-  # 2048 envs keep the GPU busy (Torch cancels jobs with low GPU utilization).
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
 else
   $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
