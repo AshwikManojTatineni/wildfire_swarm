@@ -18,12 +18,18 @@ WORK="/scratch/$USER/ncr_work"
 SIF_IMAGE="$WORK/isaac-lab_2.3.2.sif"
 
 export APPTAINER_CACHEDIR="$WORK/apptainer-cache"
-export APPTAINER_TMPDIR="$WORK/tmp/$SLURM_JOB_ID"
+unset SINGULARITY_CACHEDIR
+# Unpack on node-local disk: /scratch carries NFSv4 ACLs ("system.nfs4_dacl") that apptainer
+# cannot clear while unpacking layers. Only the finished .sif is written to /scratch.
+NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
+export APPTAINER_TMPDIR="$NODE_TMP/apptainer-$SLURM_JOB_ID"
 mkdir -p "$WORK" "$APPTAINER_CACHEDIR" "$APPTAINER_TMPDIR"
+trap 'rm -rf "$APPTAINER_TMPDIR" "$SIF_IMAGE.part"' EXIT
+df -h "$APPTAINER_TMPDIR" "$WORK"
 
 if [ ! -f "$SIF_IMAGE" ]; then
-  apptainer pull "$SIF_IMAGE" docker://nvcr.io/nvidia/isaac-lab:2.3.2
+  # pull to a temporary name so a failed pull never leaves a broken image behind
+  apptainer pull "$SIF_IMAGE.part" docker://nvcr.io/nvidia/isaac-lab:2.3.2
+  mv "$SIF_IMAGE.part" "$SIF_IMAGE"
 fi
 ls -lh "$SIF_IMAGE"
-
-rm -rf "$APPTAINER_TMPDIR"
