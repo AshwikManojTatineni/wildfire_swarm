@@ -27,7 +27,7 @@ ncr_cfg() { python3 "$NCR_REPO/scripts/cluster/cfg.py" "$NCR_CFG" "$1"; }
 export -f ncr_cfg
 
 # Slurm account: torch.env if set; inside a job, the job's own account; otherwise the project
-# account from runtime.yaml (slurm.account = torch_pr_742_general).
+# account from runtime.yaml (slurm.account = torch_pr_742_tandon_advanced).
 if [[ -z "${SLURM_ACCOUNT:-}" || "$SLURM_ACCOUNT" == torch_pr_XXXX_XXXXX ]]; then
   _wf_acct="$(ncr_cfg slurm.account)"
   _wf_listed="$(sacctmgr -n -P show assoc user="$USER" format=account 2>/dev/null | grep "^${_wf_acct}" | head -n 1 || true)"

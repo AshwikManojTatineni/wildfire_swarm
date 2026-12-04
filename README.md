@@ -10,7 +10,7 @@ caches, per-job results) follows the ROB6323 Go2 project.
 ## Repository structure
 
 ```
-narrow_corridor_robot/
+wildfire_swarm/
 ├── install.sh / install.slurm      # CPU setup job: pull Isaac Sim 5.1.0, build images, prepare assets
 ├── run.sh / run.slurm              # L40S runtime job: snapshot source, manifest, run the gates in order, copy results
 ├── config/
@@ -34,7 +34,7 @@ narrow_corridor_robot/
 Clone into your home directory: code belongs in backed-up `$HOME`, and large data goes to `/scratch`.
 
 ```bash
-cd $HOME && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && cd wildfire_swarm   # no config needed: account torch_pr_742_general
+cd $HOME && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git wildfire_swarm && cd wildfire_swarm   # no config needed: account torch_pr_742_tandon_advanced
 ./install.sh                                    # CPU setup job (~1-1.5 h): images + assets (log: logs/install_<id>.out)
 ./run.sh                                        # ONE job on ONE L40S: g1_startup -> g3_scene
 ```

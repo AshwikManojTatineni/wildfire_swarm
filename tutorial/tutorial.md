@@ -19,16 +19,14 @@ Clone into your home directory. Torch backs up `$HOME`, but `/scratch` is not ba
 
 ```bash
 cd $HOME
-git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git
+git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git wildfire_swarm
 cd wildfire_swarm
 ```
 
-There is nothing to configure. Jobs use the project account `torch_pr_742_general`: project 742's general
-Torch allocation, which reaches the L40S GPUs. It is set as `slurm.account` in `config/runtime.yaml` and in
-the `#SBATCH` headers. Don't use `torch_pr_742_tandon_advanced` for these jobs: its A100/H100/H200 GPUs have
-no RT cores, so Isaac Sim can't render on them. The scripts print the account when they submit
-(`Slurm account: ...`). To use a different
-account, set `SLURM_ACCOUNT` in `config/torch.env`, which is created automatically on the first run.
+There is nothing to configure. Jobs use the project account `torch_pr_742_tandon_advanced` (slurm_account_name of project 742).
+Its GPUs are A100/H100/H200, which have no RT cores; Isaac Sim's renderer needs RT cores, so the video step may fail on this account.
+It is set as `slurm.account` in `config/runtime.yaml` and in the `#SBATCH` headers. The scripts print the account when they submit
+(`Slurm account: ...`). To use a different account, set `SLURM_ACCOUNT` in `config/torch.env`, which is created automatically on the first run.
 
 The project needs an **Active** allocation in [projects.hpc.nyu.edu](https://projects.hpc.nyu.edu) first.
 Only the PI can request one; ask for the **Torch** resource, which includes the L40S GPUs.
@@ -56,7 +54,7 @@ squeue --me
 tail -F logs/install_<id>.out
 ```
 
-`install.slurm` holds every job setting in its `#SBATCH` header (account `torch_pr_742_general`,
+`install.slurm` holds every job setting in its `#SBATCH` header (account `torch_pr_742_tandon_advanced`,
 10 CPUs, 20 GB, 4 h, no partition). On a CPU compute node it:
 
 1. Pulls `nvcr.io/nvidia/isaac-sim:5.1.0` into `/scratch/$USER/ncr_work/sif`.
@@ -134,7 +132,7 @@ At the end of each run job, the Slurm log prints the video paths:
 | `gpu_summary.json` | mean and peak GPU utilization and peak VRAM for the job |
 | `manifest.json` | node, GPU, driver, image digests, git SHA, exact command |
 
-**Option A: copy to your laptop with `scp`** (run on your laptop, same login as `ssh`):
+**Option A: copy to your laptop with `scp`** (run on your laptop; uses the same login host as `ssh`):
 
 ```bash
 scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/results/latest/g3 ./ncr_g3

@@ -7,7 +7,7 @@
 #SBATCH --mem=20GB
 #SBATCH --time=04:00:00
 #SBATCH --mail-type=END,FAIL
-#SBATCH --account=torch_pr_742_general
+#SBATCH --account=torch_pr_742_tandon_advanced
 #SBATCH --output=logs/install_%j.out
 #SBATCH --error=logs/install_%j.err
 
