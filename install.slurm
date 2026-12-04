@@ -4,7 +4,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=10
-#SBATCH --mem=20GB
+#SBATCH --mem=32GB
 #SBATCH --time=02:00:00
 #SBATCH --mail-type=END,FAIL
 #SBATCH --account=torch_pr_742_tandon_advanced
@@ -28,8 +28,9 @@ trap 'rm -rf "$APPTAINER_TMPDIR" "$SIF_IMAGE.part"' EXIT
 df -h "$APPTAINER_TMPDIR" "$WORK"
 
 if [ ! -f "$SIF_IMAGE" ]; then
-  # pull to a temporary name so a failed pull never leaves a broken image behind
-  apptainer pull "$SIF_IMAGE.part" docker://nvcr.io/nvidia/isaac-lab:2.3.2
+  # Build to a temporary name so a failed pull never leaves a broken image behind.
+  # mksquashfs sizes its buffer from the whole node's RAM, not the job's limit, so cap it.
+  apptainer build --mksquashfs-args "-mem 8G -processors ${SLURM_CPUS_PER_TASK:-10}"     "$SIF_IMAGE.part" docker://nvcr.io/nvidia/isaac-lab:2.3.2
   mv "$SIF_IMAGE.part" "$SIF_IMAGE"
 fi
 ls -lh "$SIF_IMAGE"
