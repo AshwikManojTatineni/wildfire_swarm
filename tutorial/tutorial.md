@@ -101,6 +101,10 @@ This submits two jobs; the second starts only if the first succeeds:
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
 the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_7200.pt`.
+Each run builds 64 different forest tiles (0.01-0.04 trees/m², random placement), and the 16 recorded
+environments sit on different tiles. To film another forest, pick its environment (0-15) with
+`--replay_env`; to get a new set of 64 forests, change `--seed`:
+`./train.sh video --replay_env 5 --seed 7`.
 To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=00:45:00" ./train.sh video`.
 
 To copy the video to your laptop (same login host as `ssh`):
