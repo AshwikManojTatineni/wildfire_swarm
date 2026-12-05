@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import os
+
 import isaaclab.sim as sim_utils
-from isaaclab.assets import RigidObjectCfg
-from isaaclab.envs import DirectMARLEnvCfg
+from isaaclab.actuators import ImplicitActuatorCfg
+from isaaclab.assets import ArticulationCfg
+from isaaclab.envs import DirectMARLEnvCfg, ViewerCfg
+from isaaclab.markers import VisualizationMarkersCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import RayCasterCfg, patterns
 from isaaclab.sim import SimulationCfg
 from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg, TerrainImporterCfg
 from isaaclab.utils import configclass
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
+from isaaclab_assets.robots.quadcopter import CRAZYFLIE_CFG
 
 from .forest import forest_tile
 
@@ -17,6 +23,7 @@ UGV_NAMES = [f"ugv_{i}" for i in range(NUM_UGV)]
 MAP_POOL = 8
 LIDAR_RAYS = 36
 THERMAL_RAYS = 25
+ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 
 
 @configclass
@@ -28,22 +35,19 @@ class ForestTerrainCfg(SubTerrainBaseCfg):
     clearing_radius: float = 6.0
 
 
-def _ugv_cfg(i: int) -> RigidObjectCfg:
-    return RigidObjectCfg(
+JETBOT_CFG = ArticulationCfg(
+    spawn=sim_utils.UsdFileCfg(
+        usd_path=f"{ROBOTS}/NVIDIA/Jetbot/jetbot.usd",
+        activate_contact_sensors=False,
+    ),
+    actuators={"wheels": ImplicitActuatorCfg(joint_names_expr=[".*_wheel_joint"], stiffness=0.0, damping=None)},
+)
+
+
+def _ugv_cfg(i: int) -> ArticulationCfg:
+    return JETBOT_CFG.replace(
         prim_path=f"/World/envs/env_.*/UGV_{i}",
-        spawn=sim_utils.CylinderCfg(
-            radius=0.35,
-            height=0.4,
-            axis="Z",
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(linear_damping=0.0, angular_damping=0.5),
-            mass_props=sim_utils.MassPropertiesCfg(mass=30.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
-            physics_material=sim_utils.RigidBodyMaterialCfg(
-                static_friction=0.05, dynamic_friction=0.05, friction_combine_mode="min"
-            ),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.9, 0.9)),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=(2.0 * (i - 1.5), 0.0, 0.25)),
+        init_state=ArticulationCfg.InitialStateCfg(pos=(0.5 * (i - 1.5), 0.0, 0.05)),
     )
 
 
@@ -93,21 +97,14 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
         debug_vis=False,
     )
 
-    uav: RigidObjectCfg = RigidObjectCfg(
+    uav: ArticulationCfg = CRAZYFLIE_CFG.replace(
         prim_path="/World/envs/env_.*/UAV",
-        spawn=sim_utils.SphereCfg(
-            radius=0.3,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=True),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.5),
-            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=False),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.6, 0.0)),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=(0.0, 0.0, 10.0)),
+        spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{ROBOTS}/Bitcraze/Crazyflie/cf2x.usd"),
     )
-    ugv_0: RigidObjectCfg = _ugv_cfg(0)
-    ugv_1: RigidObjectCfg = _ugv_cfg(1)
-    ugv_2: RigidObjectCfg = _ugv_cfg(2)
-    ugv_3: RigidObjectCfg = _ugv_cfg(3)
+    ugv_0: ArticulationCfg = _ugv_cfg(0)
+    ugv_1: ArticulationCfg = _ugv_cfg(1)
+    ugv_2: ArticulationCfg = _ugv_cfg(2)
+    ugv_3: ArticulationCfg = _ugv_cfg(3)
 
     thermal: RayCasterCfg = RayCasterCfg(
         prim_path="/World/envs/env_.*/UAV",
@@ -124,8 +121,10 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
 
     uav_altitude = 10.0
     uav_max_speed = 4.0
-    ugv_max_speed = 2.0
-    ugv_max_yaw_rate = 1.5
+    ugv_max_speed = 1.0
+    ugv_max_yaw_rate = 2.0
+    wheel_radius = 0.0336
+    wheel_base = 0.1125
     vel_gain = 8.0
 
     fire_cell = 1.0
@@ -134,8 +133,9 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     ignition_min_radius = 9.0
     suppress_radius = 3.0
     suppress_rate = 0.5
-    dwell_speed = 0.3
-    collision_dist = 0.45
+    dwell_speed = 0.15
+    collision_dist = 0.2
+    ugv_pair_dist = 0.3
 
     rew_suppress = 5.0
     rew_detect = 0.5
@@ -145,5 +145,18 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     rew_fire_out = 20.0
     rew_out_of_bounds = -10.0
 
-    record_video: bool = False
-    video_path: str = "topdown.mp4"
+    show_fire: bool = False
+    fire_markers: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Fire",
+        markers={
+            "fire": sim_utils.CuboidCfg(
+                size=(1.0, 1.0, 0.1),
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(1.0, 0.25, 0.0), emissive_color=(1.0, 0.3, 0.0)
+                ),
+            )
+        },
+    )
+    viewer: ViewerCfg = ViewerCfg(
+        eye=(-2.5, -2.5, 1.8), lookat=(0.0, 0.0, 0.0), origin_type="asset_root", asset_name="ugv_0", env_index=0
+    )

@@ -15,5 +15,4 @@ def _load(name: str):
 
 forest = _load("forest")
 fire = _load("fire")
-topdown = _load("topdown")
 mission = _load("mission")

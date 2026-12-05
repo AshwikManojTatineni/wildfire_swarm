@@ -6,7 +6,7 @@ import sys
 
 from isaaclab.app import AppLauncher
 
-parser = argparse.ArgumentParser(description="Play the swarm task and save a top-down video.")
+parser = argparse.ArgumentParser(description="Play the swarm task and record a rendered video.")
 parser.add_argument("--num_envs", type=int, default=16, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default="Isaac-NCR-Swarm-Direct-v0", help="Name of the task.")
 parser.add_argument("--checkpoint", type=str, default=None, help="Path to model checkpoint (default: latest run).")
@@ -14,8 +14,12 @@ parser.add_argument("--seed", type=int, default=None, help="Seed used for the en
 parser.add_argument("--algorithm", type=str, default="MAPPO", choices=["IPPO", "MAPPO"], help="Trained algorithm.")
 parser.add_argument("--random", action="store_true", default=False, help="Random actions, no checkpoint (smoke test).")
 parser.add_argument("--steps", type=int, default=600, help="Environment steps to run (10 per simulated second).")
+parser.add_argument("--video", action="store_true", default=False, help="Record a rendered video (needs an RT-core GPU).")
+parser.add_argument("--video_length", type=int, default=600, help="Length of the recorded video (in steps).")
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if args_cli.video:
+    args_cli.enable_cameras = True
 sys.argv = [sys.argv[0]] + hydra_args
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
@@ -55,10 +59,19 @@ def main(env_cfg, experiment_cfg: dict):
         )
         log_dir = os.path.dirname(os.path.dirname(resume_path))
     env_cfg.log_dir = log_dir
-    env_cfg.record_video = True
-    env_cfg.video_path = os.path.join(log_dir, "videos", "play", "topdown.mp4")
+    env_cfg.show_fire = args_cli.video
 
-    env = SkrlVecEnvWrapper(gym.make(args_cli.task, cfg=env_cfg), ml_framework="torch")
+    env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
+    if args_cli.video:
+        video_kwargs = {
+            "video_folder": os.path.join(log_dir, "videos", "play"),
+            "step_trigger": lambda step: step == 0,
+            "video_length": args_cli.video_length,
+            "disable_logger": True,
+        }
+        print(f"[INFO] Recording video to: {video_kwargs['video_folder']}")
+        env = gym.wrappers.RecordVideo(env, **video_kwargs)
+    env = SkrlVecEnvWrapper(env, ml_framework="torch")
     agents = env.possible_agents
 
     runner = None

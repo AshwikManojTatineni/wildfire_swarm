@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
 import isaaclab.sim as sim_utils
-from isaaclab.assets import RigidObject
+from isaaclab.assets import Articulation
 from isaaclab.envs import DirectMARLEnv
+from isaaclab.markers import VisualizationMarkers
 from isaaclab.sensors import RayCaster
 
 from . import mission
@@ -28,21 +28,22 @@ class SwarmEnv(DirectMARLEnv):
         self.map_heat = torch.zeros_like(self.fire.intensity)
         self.uav_cmd = torch.zeros(E, 2, device=dev)
         self.ugv_cmd = torch.zeros(E, NUM_UGV, 2, device=dev)
-        self._uav_mass = cfg.uav.spawn.mass_props.mass
-        self._ugv_mass = cfg.ugv_0.spawn.mass_props.mass
-        self._ugv_inertia = 0.5 * self._ugv_mass * cfg.ugv_0.spawn.radius**2
+        self._uav_body = self.uav.find_bodies("body")[0]
+        self._uav_mass = self.uav.root_physx_view.get_masses()[0].sum().item()
+        self._gravity = torch.tensor(self.sim.cfg.gravity, device=dev).norm().item()
+        self._wheels = [ugv.find_joints(["left_wheel_joint", "right_wheel_joint"])[0] for ugv in self.ugvs]
         self._step_terms = {k: torch.zeros(E, device=dev) for k in
                             ("removed", "new_hot", "approach", "collisions", "fire_out", "out_of_bounds", "flipped")}
-        self._frames, self._trunks = [], None
+        self._fire_markers = VisualizationMarkers(cfg.fire_markers) if cfg.show_fire else None
 
     def _setup_scene(self):
-        self.uav = RigidObject(self.cfg.uav)
-        self.ugvs = [RigidObject(getattr(self.cfg, f"ugv_{i}")) for i in range(NUM_UGV)]
+        self.uav = Articulation(self.cfg.uav)
+        self.ugvs = [Articulation(getattr(self.cfg, f"ugv_{i}")) for i in range(NUM_UGV)]
         self.thermal = RayCaster(self.cfg.thermal)
         self.lidars = [RayCaster(getattr(self.cfg, f"lidar_{i}")) for i in range(NUM_UGV)]
-        self.scene.rigid_objects["uav"] = self.uav
+        self.scene.articulations["uav"] = self.uav
         for i, (ugv, lidar) in enumerate(zip(self.ugvs, self.lidars)):
-            self.scene.rigid_objects[f"ugv_{i}"] = ugv
+            self.scene.articulations[f"ugv_{i}"] = ugv
             self.scene.sensors[f"lidar_{i}"] = lidar
         self.scene.sensors["thermal"] = self.thermal
 
@@ -61,26 +62,21 @@ class SwarmEnv(DirectMARLEnv):
         self.ugv_cmd = a * torch.tensor([self.cfg.ugv_max_speed, self.cfg.ugv_max_yaw_rate], device=self.device)
 
     def _apply_action(self) -> None:
-        k = self.cfg.vel_gain
+        c = self.cfg
         d = self.uav.data
-        vz_des = 1.0 * (self._origins()[:, 2] + self.cfg.uav_altitude - d.root_pos_w[:, 2])
+        vz_des = 1.0 * (self._origins()[:, 2] + c.uav_altitude - d.root_pos_w[:, 2])
         v_des = torch.cat([self.uav_cmd, vz_des.unsqueeze(1)], dim=1)
-        force = self._uav_mass * k * (v_des - d.root_lin_vel_w)
-        torque = -0.1 * k * d.root_ang_vel_w
+        force = self._uav_mass * c.vel_gain * (v_des - d.root_lin_vel_w)
+        force[:, 2] += self._uav_mass * self._gravity
+        torque = -2e-4 * d.root_ang_vel_w
         self.uav.permanent_wrench_composer.set_forces_and_torques(
-            forces=force.unsqueeze(1), torques=torque.unsqueeze(1), is_global=True
+            forces=force.unsqueeze(1), torques=torque.unsqueeze(1), body_ids=self._uav_body, is_global=True
         )
+        v, w = self.ugv_cmd[..., 0], self.ugv_cmd[..., 1]
+        left = (v - 0.5 * c.wheel_base * w) / c.wheel_radius
+        right = (v + 0.5 * c.wheel_base * w) / c.wheel_radius
         for i, ugv in enumerate(self.ugvs):
-            d = ugv.data
-            yaw = d.heading_w
-            v_des = self.ugv_cmd[:, i, 0:1] * torch.stack([torch.cos(yaw), torch.sin(yaw)], dim=1)
-            force = torch.zeros(self.num_envs, 3, device=self.device)
-            force[:, :2] = self._ugv_mass * k * (v_des - d.root_lin_vel_w[:, :2])
-            torque = -self._ugv_inertia * k * d.root_ang_vel_w
-            torque[:, 2] = self._ugv_inertia * k * (self.ugv_cmd[:, i, 1] - d.root_ang_vel_w[:, 2])
-            ugv.permanent_wrench_composer.set_forces_and_torques(
-                forces=force.unsqueeze(1), torques=torque.unsqueeze(1), is_global=True
-            )
+            ugv.set_joint_velocity_target(torch.stack([left[:, i], right[:, i]], dim=1), joint_ids=self._wheels[i])
 
     def _origins(self) -> torch.Tensor:
         return self._terrain.env_origins
@@ -117,7 +113,7 @@ class SwarmEnv(DirectMARLEnv):
 
         lidar_hit = (self._lidar().min(dim=-1).values < self.cfg.collision_dist).sum(1)
         pair = (ugv[:, :, None, :2] - ugv[:, None, :, :2]).norm(dim=-1)
-        pair_hit = ((pair < 0.8).sum(dim=(1, 2)) - NUM_UGV) // 2
+        pair_hit = ((pair < self.cfg.ugv_pair_dist).sum(dim=(1, 2)) - NUM_UGV) // 2
         t["collisions"] = (lidar_hit + pair_hit).float()
 
         uav = self.uav.data.root_pos_w - self._origins()
@@ -126,8 +122,8 @@ class SwarmEnv(DirectMARLEnv):
         t["flipped"] = torch.stack([u.data.projected_gravity_b[:, 2] > -0.5 for u in self.ugvs], 1).any(1).float()
         t["fire_out"] = (~self.fire.burning().flatten(1).any(dim=1)).float()
 
-        if self.cfg.record_video:
-            self._record_frame()
+        if self._fire_markers is not None:
+            self._show_fire()
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         origins = self._origins()
@@ -172,59 +168,33 @@ class SwarmEnv(DirectMARLEnv):
         uav_pose[:, 3] = 1.0
         self.uav.write_root_pose_to_sim(uav_pose, env_ids)
         self.uav.write_root_velocity_to_sim(zeros_vel, env_ids)
+        self.uav.write_joint_state_to_sim(self.uav.data.default_joint_pos[env_ids],
+                                          self.uav.data.default_joint_vel[env_ids], None, env_ids)
 
         spin = torch.rand(k, device=self.device) * 2 * torch.pi
         for i, ugv in enumerate(self.ugvs):
             a = spin + i * 2 * torch.pi / NUM_UGV
             pose = torch.zeros(k, 7, device=self.device)
-            pose[:, 0] = origins[:, 0] + 2.5 * torch.cos(a)
-            pose[:, 1] = origins[:, 1] + 2.5 * torch.sin(a)
-            pose[:, 2] = origins[:, 2] + 0.25
+            pose[:, 0] = origins[:, 0] + 1.0 * torch.cos(a)
+            pose[:, 1] = origins[:, 1] + 1.0 * torch.sin(a)
+            pose[:, 2] = origins[:, 2] + 0.05
             pose[:, 3:] = mission.yaw_quat(torch.rand(k, device=self.device) * 2 * torch.pi - torch.pi)
             ugv.write_root_pose_to_sim(pose, env_ids)
             ugv.write_root_velocity_to_sim(zeros_vel, env_ids)
+            ugv.write_joint_state_to_sim(ugv.data.default_joint_pos[env_ids], ugv.data.default_joint_vel[env_ids],
+                                         None, env_ids)
 
         self.fire.reset(env_ids, self.cfg.num_ignitions, self.cfg.ignition_min_radius)
         self.map_heat[env_ids] = 0.0
         self.uav_cmd[env_ids] = 0.0
         self.ugv_cmd[env_ids] = 0.0
 
-    def _record_frame(self) -> None:
-        from .topdown import render_frame
-
-        if self._trunks is None:
-            self._trunks = self._scan_trunks()
-        o = self._origins()[0]
-        ugv = self._ugv_local()[0].cpu().numpy()
-        yaw = torch.stack([u.data.heading_w[0] for u in self.ugvs]).cpu().numpy()
-        uav = (self.uav.data.root_pos_w[0] - o)[:2].cpu().numpy()
-        burning = int(self.fire.burning()[0].sum())
-        caption = f"t={self.episode_length_buf[0].item() * self.step_dt:5.1f} s  burning cells={burning}"
-        self._frames.append(render_frame(
-            fire=self.fire.intensity[0].cpu().numpy(), size_m=TILE, trunks=self._trunks, uav_xy=uav,
-            ugv_xy=ugv[:, :2], ugv_yaw=yaw, seen=(self.map_heat[0] > HOT).float().cpu().numpy(), caption=caption,
-        ))
-
-    def _scan_trunks(self):
-        from isaaclab.utils.warp import raycast_mesh
-
-        o = self._origins()[0]
-        g = torch.arange(-TILE / 2, TILE / 2, 0.25, device=self.device) + 0.125
-        gx, gy = torch.meshgrid(g, g, indexing="ij")
-        starts = torch.stack([gx.flatten() + o[0], gy.flatten() + o[1], torch.full_like(gx.flatten(), 20.0)], 1)
-        dirs = torch.zeros_like(starts)
-        dirs[:, 2] = -1.0
-        hits = raycast_mesh(starts.unsqueeze(0), dirs.unsqueeze(0), RayCaster.meshes[self.cfg.terrain.prim_path],
-                            max_dist=30.0)[0][0]
-        trunk = torch.isfinite(hits[:, 2]) & (hits[:, 2] - o[2] > 1.0)
-        xy = (hits[trunk, :2] - o[:2]).cpu().numpy()
-        return np.concatenate([xy, np.full((len(xy), 1), 0.15)], axis=1)
-
-    def close(self):
-        if self.cfg.record_video and self._frames:
-            from .topdown import write_video
-
-            write_video(self._frames, self.cfg.video_path, fps=int(round(1.0 / self.step_dt)))
-            print(f"[INFO] top-down video: {self.cfg.video_path} ({len(self._frames)} frames)")
-            self._frames = []
-        super().close()
+    def _show_fire(self) -> None:
+        heat = self.fire.intensity[0].flatten()
+        n = heat.numel()
+        pos = torch.zeros(n, 3, device=self.device)
+        pos[:, :2] = self.fire.centers.reshape(-1, 2) + self._origins()[0, :2]
+        pos[:, 2] = self._origins()[0, 2] + 0.05
+        size = torch.where(heat > HOT, heat.clamp(0.3, 1.0), torch.full_like(heat, 1e-3))
+        scales = torch.stack([size, size, size * 3.0], dim=1)
+        self._fire_markers.visualize(translations=pos, scales=scales)

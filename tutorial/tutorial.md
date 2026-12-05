@@ -2,10 +2,11 @@
 
 As in the Go2 project, there are two jobs:
 
-- **Install** (`./install.sh`): a CPU-only job that pulls the Isaac Lab 2.3.2 container once.
-- **Train** (`./train.sh`): a one-GPU job that trains the swarm with MAPPO and then records a video
-  of the trained policy. `./train.sh smoke` skips training and records random actions, which is a
-  quick check that everything loads.
+- **Install** (`./install.sh`): a CPU-only job. It pulls the Isaac Lab 2.3.2 container and
+  downloads the Crazyflie and Jetbot robot models once.
+- **Train** (`./train.sh`): a one-GPU job that trains the swarm with MAPPO.
+  - `./train.sh smoke` runs random actions instead, a quick check that everything loads.
+  - `./train.sh play` records a rendered video of the trained policy.
 
 ## 0. Connect and clone (login node, light work only)
 
@@ -23,7 +24,7 @@ There is nothing to configure. Both jobs use the account `torch_pr_742_tandon_ad
 The container image goes to `/scratch/$USER/ncr_work`, which is not backed up and is purged after
 60 days without access. If it is purged, run `./install.sh` again.
 
-## 1. Install (CPU only, about 20-40 min)
+## 1. Install (CPU only, about 20-40 min the first time)
 
 ```bash
 ./install.sh
@@ -33,8 +34,11 @@ tail -F logs/install_<id>.out
 
 `install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_at6287`, e-mail to
 `at6287@nyu.edu`). On a CPU node, the job pulls `nvcr.io/nvidia/isaac-lab:2.3.2` into
-`/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif`. If the image is already there, the job skips the pull
-and finishes in seconds. The last line of the log lists the `.sif` file and its size (about 15-20 GB).
+`/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif`. It then downloads four small USD files from NVIDIA's
+asset server into `/scratch/$USER/ncr_work/assets`: the Jetbot, the Crazyflie, and one configuration
+file each. GPU jobs read the models from there, so they need no internet access. Anything already
+present is skipped, so if you installed before, run `./install.sh` again and it only adds the models.
+The log ends by listing the `.sif` file (about 15-20 GB) and the four `.usd` files.
 
 ## 2. Smoke test (one GPU, about 10 min)
 
@@ -47,21 +51,13 @@ This job:
 
 1. prints the GPU it got (`nvidia-smi`);
 2. installs the project package inside the container;
-3. builds 2048 forests (enough work to keep the GPU busy);
-4. runs 600 steps (60 s of simulated time) with random actions;
-5. writes the top-down video.
+3. builds 2048 forests, each with one Crazyflie and four Jetbots;
+4. runs 600 steps (60 s of simulated time) with random actions.
 
-The video is drawn from logged positions and the fire grid, so the job never needs the RTX renderer.
-That is why any Torch GPU works, including A100, H100 and H200, which have no RT cores.
+It runs headless without rendering, so any Torch GPU works.
 
-**Pass:** the job ends `COMPLETED`, and `logs/train_<id>.out` contains
-`[INFO] top-down video: .../topdown.mp4 (600 frames)` followed by the path under `Videos:`.
-In the video you should see:
-
-- trunks as dark dots;
-- two red fire cells that grow and spread;
-- the orange UAV;
-- four white ground robots with heading lines, moving randomly.
+**Pass:** the job ends `COMPLETED` with no Python traceback in `logs/train_<id>.err`. A message
+such as `Robot models missing` means `./install.sh` has to run first.
 
 ## 3. Train (one GPU, 2 h cap)
 
@@ -70,9 +66,7 @@ In the video you should see:
 ./train.sh train --num_envs 8192 --max_iterations 2000   # extra args go to train.py
 ```
 
-skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`. After
-training, the same job loads the newest checkpoint, runs 600 steps with 2048 environments and saves
-`logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4`.
+skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`.
 
 If training hits the 2 h cap (`sacct` shows `TIMEOUT`), the checkpoints written so far are kept.
 Lower `--max_iterations`, or watch the reward curve first:
@@ -82,12 +76,26 @@ Lower `--max_iterations`, or watch the reward curve first:
 tensorboard --logdir logs/skrl/ncr_swarm
 ```
 
-## 4. Getting the video
-
-Run on your laptop (same login host as `ssh`):
+## 4. Rendered video (one RT-core GPU, under 30 min)
 
 ```bash
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/skrl/ncr_swarm/<run>/videos/play/topdown.mp4 .
+./train.sh play
+```
+
+This works like the Go2 project's `play.py --video`. The job loads the newest checkpoint and runs 16
+forests. Isaac Lab's renderer records 600 steps (60 s) from a camera that follows `ugv_0` in forest 0.
+Burning cells appear as glowing orange tiles.
+
+Rendering needs RT cores, which A100, H100, H200 and B200 GPUs lack. `train.sh` therefore sends
+`play` to `g2-standard-12`, the partition the Go2 project used. If your account cannot use that
+partition, pick another RT-core GPU, for example:
+`RENDER_OPTS="--constraint=l40s --mem=32GB --time=00:30:00" ./train.sh play`.
+If the job lands on a GPU without RT cores, it stops with a message saying so.
+
+To copy the video to your laptop (same login host as `ssh`):
+
+```bash
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/skrl/ncr_swarm/<run>/videos/play/rl-video-step-0.mp4 .
 ```
 
 The `Videos:` lines at the end of `logs/train_<id>.out` give the exact path. You can also use
@@ -106,3 +114,5 @@ file and choose **Download…**.
 | `Invalid account` | the project allocation is not active yet; check [projects.hpc.nyu.edu](https://projects.hpc.nyu.edu) |
 | `No such file ... isaac-lab_2.3.2.sif` | run `./install.sh` first (or again, if scratch was purged) |
 | `CANCELLED` with low GPU use | Torch cancels jobs that leave the GPU idle; increase `--num_envs` |
+| `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
+| `needs an RT-core GPU` | `play` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |

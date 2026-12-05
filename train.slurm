@@ -23,6 +23,8 @@ export APPTAINERENV_TASK="Isaac-NCR-Swarm-Direct-v0"
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif"
+ASSET_DIR="/scratch/$USER/ncr_work/assets"
+[ -d "$ASSET_DIR/Isaac" ] || { echo "Robot models missing in $ASSET_DIR; run ./install.sh first." >&2; exit 1; }
 
 DOCKER_ISAACSIM_ROOT_PATH="/isaac-sim"
 DOCKER_USER_HOME="/root"
@@ -44,10 +46,15 @@ export APPTAINER_TMPDIR="${NODE_TMP}"
 export APPTAINER_CACHEDIR="${NODE_TMP}/apptainer-cache"
 
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+if [ "$MODE" = "play" ] && nvidia-smi --query-gpu=name --format=csv,noheader | grep -qE "A100|H100|H200|B200"; then
+  echo "play renders with RTX and needs an RT-core GPU (L4, L40S, RTX 6000); this node has none." >&2
+  exit 1
+fi
 
 apptainer exec \
   --nv --containall \
   --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N --env PYTHONUNBUFFERED=1 \
+  --env NCR_ASSET_ROOT=/workspace/assets/Isaac \
   -B "${CACHE_ROOT}/kit-data:${DOCKER_ISAACSIM_ROOT_PATH}/kit/data:rw" \
   -B "${CACHE_ROOT}/cache/kit:${DOCKER_ISAACSIM_ROOT_PATH}/kit/cache:rw" \
   -B "${CACHE_ROOT}/cache/ov:${DOCKER_USER_HOME}/.cache/ov:rw" \
@@ -58,6 +65,7 @@ apptainer exec \
   -B "${CACHE_ROOT}/data:${DOCKER_USER_HOME}/.local/share/ov/data:rw" \
   -B "${CACHE_ROOT}/documents:${DOCKER_USER_HOME}/Documents:rw" \
   -B "${PROJECT_DIR}:/workspace/run:rw" \
+  -B "${ASSET_DIR}:/workspace/assets:ro" \
   "${SIF_IMAGE}" bash -lc '
 set -euo pipefail
 cd /workspace/run
@@ -70,10 +78,9 @@ $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/sou
 if [ "$MODE" = "smoke" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
 elif [ "$MODE" = "play" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 2048 --steps 600 --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --video --video_length 600 --headless $TRAIN_ARGS
 else
   $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 2048 --steps 600 --headless
 fi
 '
 

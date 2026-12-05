@@ -29,3 +29,14 @@ if [ ! -f "$SIF_IMAGE" ]; then
   mv "$SIF_IMAGE.part" "$SIF_IMAGE"
 fi
 ls -lh "$SIF_IMAGE"
+
+ASSETS="$WORK/assets/Isaac"
+BASE="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac"
+for f in \
+  Robots/NVIDIA/Jetbot/jetbot.usd \
+  Robots/NVIDIA/Jetbot/configuration/jetbot_robot_schema.usd \
+  Robots/Bitcraze/Crazyflie/cf2x.usd \
+  Robots/Bitcraze/Crazyflie/configuration/cf2x_robot_schema.usd; do
+  [ -s "$ASSETS/$f" ] || curl -fsSL --create-dirs -o "$ASSETS/$f" "$BASE/$f"
+done
+find "$ASSETS" -name "*.usd" -exec ls -lh {} +
