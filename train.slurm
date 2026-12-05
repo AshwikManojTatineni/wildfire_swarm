@@ -69,6 +69,8 @@ $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/sou
 
 if [ "$MODE" = "smoke" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
+elif [ "$MODE" = "play" ]; then
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 2048 --steps 600 --headless $TRAIN_ARGS
 else
   $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 2048 --steps 600 --headless

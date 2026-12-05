@@ -67,7 +67,9 @@ class SwarmEnv(DirectMARLEnv):
         v_des = torch.cat([self.uav_cmd, vz_des.unsqueeze(1)], dim=1)
         force = self._uav_mass * k * (v_des - d.root_lin_vel_w)
         torque = -0.1 * k * d.root_ang_vel_w
-        self.uav.set_external_force_and_torque(force.unsqueeze(1), torque.unsqueeze(1), is_global=True)
+        self.uav.permanent_wrench_composer.set_forces_and_torques(
+            forces=force.unsqueeze(1), torques=torque.unsqueeze(1), is_global=True
+        )
         for i, ugv in enumerate(self.ugvs):
             d = ugv.data
             yaw = d.heading_w
@@ -76,7 +78,9 @@ class SwarmEnv(DirectMARLEnv):
             force[:, :2] = self._ugv_mass * k * (v_des - d.root_lin_vel_w[:, :2])
             torque = -self._ugv_inertia * k * d.root_ang_vel_w
             torque[:, 2] = self._ugv_inertia * k * (self.ugv_cmd[:, i, 1] - d.root_ang_vel_w[:, 2])
-            ugv.set_external_force_and_torque(force.unsqueeze(1), torque.unsqueeze(1), is_global=True)
+            ugv.permanent_wrench_composer.set_forces_and_torques(
+                forces=force.unsqueeze(1), torques=torque.unsqueeze(1), is_global=True
+            )
 
     def _origins(self) -> torch.Tensor:
         return self._terrain.env_origins

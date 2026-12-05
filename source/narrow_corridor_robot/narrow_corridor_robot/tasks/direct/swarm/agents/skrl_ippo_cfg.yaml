@@ -72,5 +72,5 @@ agent:
 
 trainer:
   class: SequentialTrainer
-  timesteps: 24000
+  timesteps: 12000
   environment_info: log
