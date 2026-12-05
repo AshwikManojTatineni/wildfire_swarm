@@ -39,6 +39,8 @@ mkdir -p \
   "${CACHE_ROOT}/cache/pip" \
   "${CACHE_ROOT}/cache/glcache" \
   "${CACHE_ROOT}/cache/computecache" \
+  "${CACHE_ROOT}/cache/warp" \
+  "${CACHE_ROOT}/tmp" \
   "${CACHE_ROOT}/logs" \
   "${CACHE_ROOT}/data" \
   "${CACHE_ROOT}/documents" \
@@ -57,6 +59,9 @@ apptainer exec \
   --nv --containall \
   --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N --env PYTHONUNBUFFERED=1 \
   --env NCR_ASSET_ROOT=/workspace/assets/Isaac \
+  --env WARP_CACHE_PATH=${DOCKER_USER_HOME}/.cache/warp \
+  -B "${CACHE_ROOT}/cache/warp:${DOCKER_USER_HOME}/.cache/warp:rw" \
+  -B "${CACHE_ROOT}/tmp:/tmp:rw" \
   -B "${CACHE_ROOT}/kit-data:${DOCKER_ISAACSIM_ROOT_PATH}/kit/data:rw" \
   -B "${CACHE_ROOT}/cache/kit:${DOCKER_ISAACSIM_ROOT_PATH}/kit/cache:rw" \
   -B "${CACHE_ROOT}/cache/ov:${DOCKER_USER_HOME}/.cache/ov:rw" \
