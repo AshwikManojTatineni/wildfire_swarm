@@ -89,7 +89,7 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
 | `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 30 min cap |
-| `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 45 min cap |
+| `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 90 min cap |
 
 **Why two Isaac Lab versions:** Isaac Sim 5.1's renderer crashes (`librtx.scenedb`) on NVIDIA drivers
 newer than the 580 series, and Torch's L40S nodes run driver 610. Isaac Sim 6.2 (Isaac Lab 3.0) renders

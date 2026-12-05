@@ -76,7 +76,7 @@ Lower `--max_iterations`, or watch the reward curve first:
 tensorboard --logdir logs/skrl/ncr_swarm
 ```
 
-## 4. Rendered video (two chained jobs, under 1 h)
+## 4. Rendered video (two chained jobs, about 1-1.5 h)
 
 The render step needs the Isaac Lab 3.0 container. Pull it once (the 2.3.2 image is kept):
 
@@ -97,7 +97,8 @@ This submits two jobs; the second starts only if the first succeeds:
    second, the fire grid, and the forest mesh.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that follows the
-   ground robots. Burning cells show as glowing orange blocks.
+   ground robots, with a close-up of the drone in the top-right corner. Trunks get conical crowns,
+   burning cells show as glowing orange blocks, and the frames are encoded to mp4 at the end.
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
 the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_7200.pt`.
@@ -105,7 +106,7 @@ Each run builds 64 different forest tiles (0.01-0.04 trees/m², random placement
 environments sit on different tiles. To film another forest, pick its environment (0-15) with
 `--replay_env`; to get a new set of 64 forests, change `--seed`:
 `./train.sh video --replay_env 5 --seed 7`.
-To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=00:45:00" ./train.sh video`.
+To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=01:30:00" ./train.sh video`.
 
 To copy the video to your laptop (same login host as `ssh`):
 
@@ -131,4 +132,4 @@ file and choose **Download…**.
 | `CANCELLED` with low GPU use | Torch cancels jobs that leave the GPU idle; increase `--num_envs` |
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
-| `PNG frames saved` | the 3.0 image had no mp4 encoder; the frames are in `logs/replay/swarm_frames/` |
+| No `swarm.mp4` after `render` | the frames are in `logs/replay/swarm_frames/`; run `./train.sh encode` |

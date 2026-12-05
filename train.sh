@@ -2,7 +2,7 @@
 
 mkdir -p logs
 SUBMIT=(sbatch --job-name="ncr_${USER}" --mail-user="${USER}@nyu.edu")
-read -r -a RENDER <<< "${RENDER_OPTS:---gres=gpu:l40s:1 --mem=32GB --time=00:45:00}"
+read -r -a RENDER <<< "${RENDER_OPTS:---gres=gpu:l40s:1 --mem=32GB --time=01:30:00}"
 case "${1:-}" in
   video)
     shift
