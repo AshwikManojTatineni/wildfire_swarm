@@ -14,24 +14,20 @@ args_cli.enable_cameras = True
 
 import numpy as np
 import torch
-from pxr import UsdGeom, Vt
 
 import isaaclab.sim as sim_utils
-from isaaclab.actuators import ImplicitActuatorCfg
-from isaaclab.assets import Articulation, ArticulationCfg
 from isaaclab.sensors.camera import CameraCfg
 from isaaclab.sensors.camera.utils import save_images_to_file
 from isaaclab.utils import instantiate
-from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
-from isaaclab_assets.robots.quadcopter import CRAZYFLIE_CFG
 from isaaclab_physx.renderers import IsaacRtxRendererCfg
 
-ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 HOT = 0.1
 EYE = (-8.0, -8.0, 6.0)
 
 
 def add_mesh(path, verts, faces, **material):
+    from pxr import UsdGeom, Vt
+
     mesh = UsdGeom.Mesh.Define(sim_utils.get_current_stage(), path)
     mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(verts, dtype=np.float32)))
     mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(faces), 3, dtype=np.int32)))
@@ -76,6 +72,14 @@ def main():
     dt = float(rp["dt"])
     sim_cfg = sim_utils.SimulationCfg(dt=1 / 240, device=args_cli.device)
     with launch_simulation(sim_cfg, args_cli):
+        from pxr import Vt
+
+        from isaaclab.actuators import ImplicitActuatorCfg
+        from isaaclab.assets import Articulation, ArticulationCfg
+        from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
+        from isaaclab_assets.robots.quadcopter import CRAZYFLIE_CFG
+
+        robots = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
         sim = sim_utils.SimulationContext(sim_cfg)
         verts, faces = rp["verts"], rp["faces"]
         ground = (verts[faces][:, :, 2] < 0.01).all(axis=1)
@@ -91,9 +95,9 @@ def main():
         sun.func("/World/Sun", sun, orientation=(0.35, 0.2, 0.0, 0.91))
 
         uav = Articulation(CRAZYFLIE_CFG.replace(
-            prim_path="/World/UAV", spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{ROBOTS}/Bitcraze/Crazyflie/cf2x.usd")))
+            prim_path="/World/UAV", spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{robots}/Bitcraze/Crazyflie/cf2x.usd")))
         jetbot = ArticulationCfg(
-            spawn=sim_utils.UsdFileCfg(usd_path=f"{ROBOTS}/NVIDIA/Jetbot/jetbot.usd", activate_contact_sensors=False),
+            spawn=sim_utils.UsdFileCfg(usd_path=f"{robots}/NVIDIA/Jetbot/jetbot.usd", activate_contact_sensors=False),
             actuators={"wheels": ImplicitActuatorCfg(joint_names_expr=[".*_wheel_joint"], stiffness=0.0, damping=None)},
         )
         ugvs = [Articulation(jetbot.replace(prim_path=f"/World/UGV_{i}")) for i in range(rp["ugv_pos"].shape[1])]
