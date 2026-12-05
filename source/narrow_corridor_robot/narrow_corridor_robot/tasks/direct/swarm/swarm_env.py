@@ -91,7 +91,7 @@ class SwarmEnv(DirectMARLEnv):
         )
 
     def _thermal(self):
-        return mission.thermal_readings(self.fire, self.thermal.data.ray_hits_w, self._origins())
+        return mission.thermal_readings(self.fire, self.thermal.data.ray_hits_w, self._origins(), self.cfg.thermal_ground_z)
 
     def _mission_step(self) -> None:
         dt, t = self.step_dt, self._step_terms

@@ -33,7 +33,7 @@ wildfire_swarm/
 │   └── narrow_corridor_robot/tasks/direct/swarm/
 │       ├── swarm_env_cfg.py          # scene, sensors, rates, rewards
 │       ├── swarm_env.py              # multi-agent env: control, sensing, fire, rewards, resets
-│       ├── forest.py                 # forest terrain tile (ground + trunks, one mesh)
+│       ├── forest.py                 # LARIAD-style forest tile (hilly ground, trees, rocks)
 │       ├── fire.py                   # fire spread / suppression grid, one per env, on the GPU
 │       ├── mission.py                # LiDAR ranges, thermal readings, shared map
 │       └── agents/                   # skrl MAPPO / IPPO configs
@@ -51,8 +51,12 @@ wildfire_swarm/
 | Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view) | 36-ray 2D LiDAR, 10 m range |
 | Observation | position, velocity, 25 thermal readings, 8 x 8 shared map | position, velocity, heading, 36 ranges, 8 x 8 shared map |
 
-- **Forest:** each environment sits on a 40 x 40 m tile with a 6 m clearing in the middle and
-  0.01-0.04 trees/m² around it. There are 64 different tiles.
+- **Forest:** each environment sits on a 40 x 40 m tile built the way the LARIAD Offroad-Nav terrain
+  generator does it: Perlin fBm hills, birch, spruce and pine at 1-4 trees per 100 m², and 0.5-2 rocks
+  per 100 m². The middle 6 m is a flat clearing. Hills are 0.3-1.5 m high (slopes stay under 18° so
+  the Jetbots can drive) and trees are 4-7.5 m tall (below the UAV's 10 m flight height). There are 64
+  different tiles. Training uses trunk meshes; the video swaps them for NVIDIA's birch, spruce and
+  Douglas fir models.
 - **Fire:** a 1 m grid per environment. Two cells ignite at least 9 m from the centre, and fire
   spreads to neighbouring cells once per second.
 - **Shared map:** the UAV's thermal readings and what the ground robots see within 3 m.

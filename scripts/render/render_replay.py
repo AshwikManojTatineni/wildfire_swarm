@@ -28,6 +28,10 @@ VIEW = np.array([-0.62, -0.62, 0.48])
 DRONE_VIEW = np.array([-0.5, -0.5, 0.35])
 BARK = (0.24, 0.15, 0.08)
 LEAVES = (0.10, 0.26, 0.08)
+TREES = {"birch": ("Gray_Birch.usd", 3.33, 0.020), "spruce": ("Norway_Spruce.usd", 17.71, 0.035),
+         "pine": ("Douglas_Fir.usd", 6.03, 0.028)}
+VEGETATION = os.environ.get(
+    "NCR_VEGETATION_ROOT", "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Vegetation/Trees")
 
 
 def add_mesh(path, verts, faces, **material):
@@ -44,35 +48,77 @@ def add_mesh(path, verts, faces, **material):
     return mesh
 
 
-def trunks(verts, faces):
-    label = np.arange(len(verts))
+def components(faces, n_verts):
+    label = np.arange(n_verts)
     while True:
         new = label.copy()
         np.minimum.at(new, faces.reshape(-1), np.repeat(label[faces].min(axis=1), 3))
         new = new[new]
         if (new == label).all():
-            break
+            return label[faces[:, 0]]
         label = new
-    face_label = label[faces[:, 0]]
-    out = []
-    for c in np.unique(face_label):
-        v = verts[np.unique(faces[face_label == c])]
-        xy = v[:, :2].mean(axis=0)
-        out.append((xy, float(np.linalg.norm(v[:, :2] - xy, axis=1).max()), float(v[:, 2].max())))
-    return out
+
+
+def split_scene(verts, faces):
+    face_label = components(faces, len(verts))
+    ids, counts = np.unique(face_label, return_counts=True)
+    ground_id = ids[counts.argmax()]
+    trees, rock_faces = [], []
+    for c in ids:
+        if c == ground_id:
+            continue
+        f = faces[face_label == c]
+        v = verts[np.unique(f)]
+        z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
+        if z1 - z0 > 2.0:
+            xy = v[:, :2].mean(axis=0)
+            r = float(np.linalg.norm(v[:, :2] - xy, axis=1).max())
+            h = z1 - z0 - 0.2
+            species = min(TREES, key=lambda k: abs(r / h - TREES[k][2]))
+            trees.append((species, xy, z0 + 0.2, h, r))
+        else:
+            rock_faces.append(f)
+    rocks = np.concatenate(rock_faces) if rock_faces else np.zeros((0, 3), dtype=faces.dtype)
+    return faces[face_label == ground_id], trees, rocks
+
+
+def ground_lookup(verts, ground_faces):
+    g = verts[np.unique(ground_faces)]
+    xs = np.unique(np.round(g[:, 0], 4))
+    step = float(np.diff(xs).min())
+    lo = g[:, :2].min(axis=0)
+    idx = np.round((g[:, :2] - lo) / step).astype(int)
+    grid = np.zeros(idx.max(axis=0) + 1)
+    grid[idx[:, 0], idx[:, 1]] = g[:, 2]
+
+    def height(xy):
+        k = np.clip(np.round((xy - lo) / step).astype(int), 0, np.array(grid.shape) - 1)
+        return grid[k[:, 0], k[:, 1]]
+
+    return height
+
+
+def yaw_xyzw(a):
+    return (0.0, 0.0, float(np.sin(a / 2)), float(np.cos(a / 2)))
 
 
 def add_trees(trees):
     rng = np.random.default_rng(0)
     bark = sim_utils.PreviewSurfaceCfg(diffuse_color=BARK, roughness=0.9)
-    for i, (xy, r, h) in enumerate(trees):
-        trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
-        trunk.func(f"/World/Trees/Trunk_{i}", trunk, translation=(float(xy[0]), float(xy[1]), h / 2))
-        shade = tuple(c * rng.uniform(0.8, 1.2) for c in LEAVES)
-        size = rng.uniform(0.9, 1.2)
-        crown = sim_utils.ConeCfg(radius=(1.0 + 2.0 * r) * size, height=3.5 * size, axis="Z",
-                                  visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=shade, roughness=0.8))
-        crown.func(f"/World/Trees/Crown_{i}", crown, translation=(float(xy[0]), float(xy[1]), h - 0.3))
+    for i, (species, xy, base, h, r) in enumerate(trees):
+        name, model_height, _ = TREES[species]
+        path, yaw = f"/World/Trees/Tree_{i}", rng.uniform(0, 2 * np.pi)
+        try:
+            s = h / model_height
+            tree = sim_utils.UsdFileCfg(usd_path=f"{VEGETATION}/{name}", scale=(s, s, s))
+            tree.func(path, tree, translation=(float(xy[0]), float(xy[1]), base), orientation=yaw_xyzw(yaw))
+        except Exception as err:
+            print(f"[RENDER] tree model {name} unavailable ({err}); drawing a simple tree")
+            trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
+            trunk.func(f"{path}_trunk", trunk, translation=(float(xy[0]), float(xy[1]), base + h / 2))
+            crown = sim_utils.ConeCfg(radius=1.0 + 2.0 * r, height=3.5, axis="Z",
+                                      visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=LEAVES, roughness=0.8))
+            crown.func(f"{path}_crown", crown, translation=(float(xy[0]), float(xy[1]), base + h - 0.3))
 
 
 def fire_boxes(n):
@@ -83,11 +129,12 @@ def fire_boxes(n):
     return corners, faces
 
 
-def fire_points(corners, centers, heat):
+def fire_points(corners, centers, base, heat):
     h = np.where(heat > HOT, 0.3 + 1.2 * heat, 0.0)[:, None, None]
     size = np.where(heat > HOT, 0.9, 0.0)[:, None, None]
     pts = corners[None] * np.concatenate([size, size, h], axis=-1)
     pts[..., :2] += centers[:, None, :]
+    pts[..., 2] += base[:, None] - 0.1
     return pts.reshape(-1, 3)
 
 
@@ -144,20 +191,25 @@ def main():
         robots = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
         sim = sim_utils.SimulationContext(sim_cfg)
         verts, faces = rp["verts"], rp["faces"]
-        ground = (verts[faces][:, :, 2] < 0.01).all(axis=1)
-        add_mesh("/World/Ground", verts, faces[ground], diffuse_color=(0.17, 0.22, 0.10), roughness=1.0)
-        add_trees(trunks(verts, faces[~ground]))
+        ground, trees, rocks = split_scene(verts, faces)
+        print(f"[RENDER] scene: {len(trees)} trees, {len(rocks)} rock faces, tree models from {VEGETATION}")
+        add_mesh("/World/Ground", verts, ground, diffuse_color=(0.16, 0.20, 0.09), roughness=1.0)
+        if len(rocks):
+            add_mesh("/World/Rocks", verts, rocks, diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
+        add_trees(trees)
         centers = rp["fire_centers"].reshape(-1, 2)
+        fire_base = ground_lookup(verts, ground)(centers)
         corners, fire_faces = fire_boxes(len(centers))
-        fire = add_mesh("/World/Fire", fire_points(corners, centers, rp["fire"][0].reshape(-1).astype(np.float32)),
-                        fire_faces, diffuse_color=(1.0, 0.25, 0.0), emissive_color=(1.0, 0.35, 0.0))
+        heat = rp["fire"][0].reshape(-1).astype(np.float32)
+        fire = add_mesh("/World/Fire", fire_points(corners, centers, fire_base, heat), fire_faces,
+                        diffuse_color=(1.0, 0.25, 0.0), emissive_color=(1.0, 0.35, 0.0))
         sky = sim_utils.DomeLightCfg(intensity=500.0, color=(0.7, 0.8, 1.0))
         sky.func("/World/Sky", sky)
         sun = sim_utils.DistantLightCfg(intensity=1500.0, color=(1.0, 0.93, 0.8), angle=1.0)
         sun.func("/World/Sun", sun, orientation=(0.35, 0.2, 0.0, 0.91))
 
-        uav = Articulation(CRAZYFLIE_CFG.replace(
-            prim_path="/World/UAV", spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{robots}/Bitcraze/Crazyflie/cf2x.usd")))
+        cf2x = CRAZYFLIE_CFG.spawn.replace(usd_path=f"{robots}/Bitcraze/Crazyflie/cf2x.usd")
+        uav = Articulation(CRAZYFLIE_CFG.replace(prim_path="/World/UAV", spawn=cf2x))
         jetbot = ArticulationCfg(
             spawn=sim_utils.UsdFileCfg(usd_path=f"{robots}/NVIDIA/Jetbot/jetbot.usd", activate_contact_sensors=False),
             actuators={"wheels": ImplicitActuatorCfg(joint_names_expr=[".*_wheel_joint"], stiffness=0.0, damping=None)},
@@ -186,13 +238,14 @@ def main():
             place(uav, rp["uav_pos"][k], rp["uav_quat"][k], rp["uav_joint"][k], uav_order)
             for i, ugv in enumerate(ugvs):
                 place(ugv, rp["ugv_pos"][k, i], rp["ugv_quat"][k, i], rp["ugv_joint"][k, i], ugv_order)
-            points.Set(Vt.Vec3fArray.FromNumpy(fire_points(corners, centers, rp["fire"][k].reshape(-1).astype(np.float32))))
+            heat = rp["fire"][k].reshape(-1).astype(np.float32)
+            points.Set(Vt.Vec3fArray.FromNumpy(fire_points(corners, centers, fire_base, heat)))
 
             team = rp["ugv_pos"][k]
             spread = np.linalg.norm(team[:, :2] - team[:, :2].mean(axis=0), axis=1).max()
             target = 0.93 * target + 0.07 * team.mean(axis=0)
             dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 2.5, 3.0, 30.0)
-            look = np.array([target[0], target[1], 0.1])
+            look = np.array([target[0], target[1], target[2] + 0.1])
             aim(camera, look + dist * VIEW, look, sim.device)
             drone = rp["uav_pos"][k]
             aim(drone_cam, drone + 0.9 * DRONE_VIEW, drone - np.array([0.0, 0.0, 0.15]), sim.device)

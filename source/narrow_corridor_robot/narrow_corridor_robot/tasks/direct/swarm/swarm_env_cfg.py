@@ -29,10 +29,19 @@ ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 @configclass
 class ForestTerrainCfg(SubTerrainBaseCfg):
     function = forest_tile
-    tree_density_range: tuple[float, float] = (0.01, 0.04)
-    trunk_radius_range: tuple[float, float] = (0.15, 0.4)
-    trunk_height: float = 6.0
+    grid_spacing: float = 0.5
+    octaves: int = 5
+    persistence: float = 0.5
+    lacunarity: float = 2.0
+    roughness_range: tuple[float, float] = (0.3, 1.5)
     clearing_radius: float = 6.0
+    clearing_blend: float = 8.0
+    tree_density_range: tuple[float, float] = (1.0, 4.0)
+    tree_height_range: tuple[float, float] = (4.0, 7.5)
+    species_mix: dict = {"birch": 40.0, "spruce": 35.0, "pine": 25.0}
+    tree_gap: float = 1.0
+    rock_density_range: tuple[float, float] = (0.5, 2.0)
+    rock_radius_range: tuple[float, float] = (0.15, 0.4)
 
 
 JETBOT_CFG = ArticulationCfg(
@@ -126,6 +135,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     wheel_radius = 0.0336
     wheel_base = 0.1125
     vel_gain = 8.0
+
+    thermal_ground_z = 2.2
 
     fire_cell = 1.0
     fire_spread_prob = 0.05

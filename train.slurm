@@ -59,6 +59,7 @@ apptainer exec \
   --nv --containall \
   --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N --env PYTHONUNBUFFERED=1 \
   --env NCR_ASSET_ROOT=/workspace/assets/Isaac \
+  --env NCR_VEGETATION_ROOT=/workspace/assets/Vegetation/Trees \
   --env WARP_CACHE_PATH=${DOCKER_USER_HOME}/.cache/warp \
   -B "${CACHE_ROOT}/cache/warp:${DOCKER_USER_HOME}/.cache/warp:rw" \
   -B "${CACHE_ROOT}/tmp:/tmp:rw" \

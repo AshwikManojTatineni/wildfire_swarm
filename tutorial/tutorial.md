@@ -36,7 +36,8 @@ tail -F logs/install_<id>.out
 `at6287@nyu.edu`). On a CPU node, the job pulls `nvcr.io/nvidia/isaac-lab:2.3.2` into
 `/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif`. It then downloads four small USD files from NVIDIA's
 asset server into `/scratch/$USER/ncr_work/assets`: the Jetbot, the Crazyflie, and one configuration
-file each. GPU jobs read the models from there, so they need no internet access. Anything already
+file each, plus NVIDIA's birch, spruce and Douglas fir tree models with their materials (used only
+for the video). GPU jobs read the models from there, so they need no internet access. Anything already
 present is skipped, so if you installed before, run `./install.sh` again and it only adds the models.
 The log ends by listing the `.sif` file (about 15-20 GB) and the four `.usd` files.
 
@@ -97,12 +98,13 @@ This submits two jobs; the second starts only if the first succeeds:
    second, the fire grid, and the forest mesh.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that follows the
-   ground robots, with a close-up of the drone in the top-right corner. Trunks get conical crowns,
-   burning cells show as glowing orange blocks, and the frames are encoded to mp4 at the end.
+   ground robots, with a close-up of the drone in the top-right corner. Trunks become NVIDIA birch,
+   spruce and Douglas fir models (a cone crown if a model cannot load), rocks are kept, burning
+   cells show as glowing orange blocks, and the frames are encoded to mp4 at the end.
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
 the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_7200.pt`.
-Each run builds 64 different forest tiles (0.01-0.04 trees/m², random placement), and the 16 recorded
+Each run builds 64 different forest tiles (hills, 1-4 trees and 0.5-2 rocks per 100 m²), and the 16 recorded
 environments sit on different tiles. To film another forest, pick its environment (0-15) with
 `--replay_env`; to get a new set of 64 forests, change `--seed`:
 `./train.sh video --replay_env 5 --seed 7`.
