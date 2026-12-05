@@ -14,21 +14,25 @@
 set -euo pipefail
 
 WORK="/scratch/$USER/ncr_work"
-SIF_IMAGE="$WORK/isaac-lab_2.3.2.sif"
+TAGS="2.3.2"
+[ "${1:-}" = "render" ] && TAGS="$TAGS 3.0.0"
 
 export APPTAINER_CACHEDIR="$WORK/apptainer-cache"
 unset SINGULARITY_CACHEDIR
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
 export APPTAINER_TMPDIR="$NODE_TMP/apptainer-$SLURM_JOB_ID"
 mkdir -p "$WORK" "$APPTAINER_CACHEDIR" "$APPTAINER_TMPDIR"
-trap 'rm -rf "$APPTAINER_TMPDIR" "$SIF_IMAGE.part"' EXIT
+trap 'rm -rf "$APPTAINER_TMPDIR" "$WORK"/*.sif.part' EXIT
 df -h "$APPTAINER_TMPDIR" "$WORK"
 
-if [ ! -f "$SIF_IMAGE" ]; then
-  apptainer build --mksquashfs-args "-mem 8G -processors ${SLURM_CPUS_PER_TASK:-10}"     "$SIF_IMAGE.part" docker://nvcr.io/nvidia/isaac-lab:2.3.2
-  mv "$SIF_IMAGE.part" "$SIF_IMAGE"
-fi
-ls -lh "$SIF_IMAGE"
+for TAG in $TAGS; do
+  SIF_IMAGE="$WORK/isaac-lab_$TAG.sif"
+  if [ ! -f "$SIF_IMAGE" ]; then
+    apptainer build --mksquashfs-args "-mem 8G -processors ${SLURM_CPUS_PER_TASK:-10}"       "$SIF_IMAGE.part" "docker://nvcr.io/nvidia/isaac-lab:$TAG"
+    mv "$SIF_IMAGE.part" "$SIF_IMAGE"
+  fi
+  ls -lh "$SIF_IMAGE"
+done
 
 ASSETS="$WORK/assets/Isaac"
 BASE="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac"

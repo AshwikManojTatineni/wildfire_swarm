@@ -86,8 +86,14 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
 | `train.sh play` | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 30 min cap |
 
-To render on an RTX 6000 instead:
-`RENDER_OPTS="--gres=gpu:rtx6000:1 --mem=32GB --time=00:30:00" ./train.sh play`.
+**Known issue:** Isaac Sim 5.1's renderer crashes (`librtx.scenedb`) on NVIDIA drivers newer than the
+580 series, and Torch's L40S nodes run driver 610. Rendering is therefore being moved to Isaac Lab 3.0
+(Isaac Sim 6.2), while training stays on 2.3.2:
+
+```bash
+./install.sh render     # also pulls nvcr.io/nvidia/isaac-lab:3.0.0 to /scratch/$USER/ncr_work
+./train.sh rtx3         # L40S: renders one RTX camera frame in Isaac Sim 6.2 to logs/rtx_probe/frame.png
+```
 
 Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 4096 parallel environments (the smoke test 2048), enough to keep the GPU busy: Torch cancels GPU jobs below 50-60 % utilization.
 Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight to `train.py`.
