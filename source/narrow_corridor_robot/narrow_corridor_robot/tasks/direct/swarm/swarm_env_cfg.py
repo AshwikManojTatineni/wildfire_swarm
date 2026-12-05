@@ -135,6 +135,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     wheel_radius = 0.0336
     wheel_base = 0.1125
     vel_gain = 8.0
+    att_kp = 64.0
+    att_kd = 16.0
 
     thermal_ground_z = 2.2
 

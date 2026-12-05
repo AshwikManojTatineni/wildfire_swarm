@@ -45,7 +45,7 @@ wildfire_swarm/
 
 | | UAV (`uav`) | Ground robots (`ugv_0..3`) |
 | --- | --- | --- |
-| Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, altitude hold at 10 m | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
+| Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude and 10 m altitude | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
 | Action (2) | horizontal velocity, up to 4 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
 | Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view) | 36-ray 2D LiDAR, 10 m range |

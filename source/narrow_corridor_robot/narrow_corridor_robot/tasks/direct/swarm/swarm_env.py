@@ -30,6 +30,7 @@ class SwarmEnv(DirectMARLEnv):
         self.ugv_cmd = torch.zeros(E, NUM_UGV, 2, device=dev)
         self._uav_body = self.uav.find_bodies("body")[0]
         self._uav_mass = self.uav.root_physx_view.get_masses()[0].sum().item()
+        self._uav_inertia = self.uav.data.default_inertia[0].sum(0)[[0, 4, 8]].to(dev)
         self._gravity = torch.tensor(self.sim.cfg.gravity, device=dev).norm().item()
         self._wheels = [ugv.find_joints(["left_wheel_joint", "right_wheel_joint"])[0] for ugv in self.ugvs]
         self._step_terms = {k: torch.zeros(E, device=dev) for k in
@@ -68,8 +69,10 @@ class SwarmEnv(DirectMARLEnv):
         v_des = torch.cat([self.uav_cmd, vz_des.unsqueeze(1)], dim=1)
         force = self._uav_mass * c.vel_gain * (v_des - d.root_lin_vel_w)
         force[:, 2] += self._uav_mass * self._gravity
-        torque = -2e-4 * d.root_ang_vel_w
-        self.uav.permanent_wrench_composer.set_forces_and_torques(
+        q = d.root_quat_w
+        tilt = -2.0 * torch.sign(q[:, :1]) * q[:, 1:]
+        torque = self._uav_inertia * (c.att_kp * tilt - c.att_kd * d.root_ang_vel_w)
+        self.uav.instantaneous_wrench_composer.set_forces_and_torques(
             forces=force.unsqueeze(1), torques=torque.unsqueeze(1), body_ids=self._uav_body, is_global=True
         )
         v, w = self.ugv_cmd[..., 0], self.ugv_cmd[..., 1]
