@@ -96,5 +96,8 @@ fi
 '
 
 rm -rf "${CACHE_ROOT}"
+if [ "$MODE" = "render" ] && [ -d "${PROJECT_DIR}/logs/replay/swarm_frames" ]; then
+  cd "${PROJECT_DIR}" && bash scripts/render/encode.sh
+fi
 echo "Videos:"
 find "${PROJECT_DIR}/logs" -name "*.mp4" -mmin -180 -print 2>/dev/null || true
