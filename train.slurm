@@ -46,7 +46,7 @@ export APPTAINER_TMPDIR="${NODE_TMP}"
 export APPTAINER_CACHEDIR="${NODE_TMP}/apptainer-cache"
 
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
-if [ "$MODE" = "play" ] && nvidia-smi --query-gpu=name --format=csv,noheader | grep -qE "A100|H100|H200|B200"; then
+if { [ "$MODE" = "play" ] || [ "$MODE" = "rtxcheck" ]; } && nvidia-smi --query-gpu=name --format=csv,noheader | grep -qE "A100|H100|H200|B200"; then
   echo "play renders with RTX and needs an RT-core GPU (L4, L40S, RTX 6000); this node has none." >&2
   exit 1
 fi
@@ -77,6 +77,8 @@ $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/sou
 
 if [ "$MODE" = "smoke" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
+elif [ "$MODE" = "rtxcheck" ]; then
+  timeout 300 $ISAACLAB -p /workspace/isaaclab/scripts/tutorials/00_sim/create_empty.py --headless --enable_cameras     || [ $? -eq 124 ]
 elif [ "$MODE" = "play" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --video --video_length 600 --headless $TRAIN_ARGS
 else
