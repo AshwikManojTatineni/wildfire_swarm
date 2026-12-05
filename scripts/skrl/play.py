@@ -16,6 +16,7 @@ parser.add_argument("--random", action="store_true", default=False, help="Random
 parser.add_argument("--steps", type=int, default=600, help="Environment steps to run (10 per simulated second).")
 parser.add_argument("--video", action="store_true", default=False, help="Record a rendered video (needs an RT-core GPU).")
 parser.add_argument("--video_length", type=int, default=600, help="Length of the recorded video (in steps).")
+parser.add_argument("--record", type=str, default=None, help="Save forest 0 (robots, fire, terrain) to this .npz for replay.")
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if args_cli.video:
@@ -29,6 +30,7 @@ import os
 import time
 
 import gymnasium as gym
+import numpy as np
 import torch
 from skrl.utils.runner.torch import Runner
 
@@ -62,6 +64,7 @@ def main(env_cfg, experiment_cfg: dict):
     env_cfg.show_fire = args_cli.video
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
+    frames = record(env.unwrapped) if args_cli.record else None
     if args_cli.video:
         video_kwargs = {
             "video_folder": os.path.join(log_dir, "videos", "play"),
@@ -97,7 +100,60 @@ def main(env_cfg, experiment_cfg: dict):
                 actions = {a: outputs[-1][a].get("mean_actions", outputs[0][a]) for a in agents}
             obs, _, _, _, _ = env.step(actions)
 
+    if frames is not None:
+        save_replay(env.unwrapped, frames, args_cli.record)
     env.close()
+
+
+def record(base, every: int = 8) -> list:
+    frames, apply, count = [], base._apply_action, [0]
+
+    def apply_and_record():
+        apply()
+        if count[0] % every == 0:
+            o = base._origins()[0]
+            frames.append({
+                "uav_pos": base.uav.data.root_pos_w[0] - o,
+                "uav_quat": base.uav.data.root_quat_w[0],
+                "uav_joint": base.uav.data.joint_pos[0],
+                "ugv_pos": torch.stack([u.data.root_pos_w[0] - o for u in base.ugvs]),
+                "ugv_quat": torch.stack([u.data.root_quat_w[0] for u in base.ugvs]),
+                "ugv_joint": torch.stack([u.data.joint_pos[0] for u in base.ugvs]),
+                "fire": base.fire.intensity[0].half(),
+            })
+            frames[-1] = {k: v.cpu() for k, v in frames[-1].items()}
+        count[0] += 1
+
+    base._apply_action = apply_and_record
+    base.replay_dt = every * base.physics_dt
+    return frames
+
+
+def forest_mesh(base) -> tuple[np.ndarray, np.ndarray]:
+    import omni.usd
+    from pxr import Usd, UsdGeom
+
+    stage = omni.usd.get_context().get_stage()
+    prim = next(p for p in Usd.PrimRange(stage.GetPrimAtPath(base.cfg.terrain.prim_path)) if p.IsA(UsdGeom.Mesh))
+    mesh = UsdGeom.Mesh(prim)
+    verts = np.asarray(mesh.GetPointsAttr().Get(), dtype=np.float32)
+    faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64).reshape(-1, 3)
+    verts = verts - base._origins()[0].cpu().numpy()
+    centre = verts[faces].mean(axis=1)
+    keep = (np.abs(centre[:, :2]) < base.fire.size_m / 2).all(axis=1)
+    used, faces = np.unique(faces[keep], return_inverse=True)
+    return verts[used], faces.reshape(-1, 3)
+
+
+def save_replay(base, frames: list, path: str) -> None:
+    verts, faces = forest_mesh(base)
+    data = {k: torch.stack([f[k] for f in frames]).numpy() for k in frames[0]}
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    np.savez_compressed(
+        path, **data, dt=base.replay_dt, verts=verts, faces=faces, fire_centers=base.fire.centers.cpu().numpy(),
+        uav_joint_names=np.array(base.uav.joint_names), ugv_joint_names=np.array(base.ugvs[0].joint_names),
+    )
+    print(f"[INFO] Replay with {len(frames)} frames saved to: {path}")
 
 
 if __name__ == "__main__":

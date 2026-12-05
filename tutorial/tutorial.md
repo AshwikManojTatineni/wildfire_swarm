@@ -6,7 +6,7 @@ As in the Go2 project, there are two jobs:
   downloads the Crazyflie and Jetbot robot models once.
 - **Train** (`./train.sh`): a one-GPU job that trains the swarm with MAPPO.
   - `./train.sh smoke` runs random actions instead, a quick check that everything loads.
-  - `./train.sh play` records a rendered video of the trained policy.
+  - `./train.sh video` records the trained policy and renders it to an mp4.
 
 ## 0. Connect and clone (login node, light work only)
 
@@ -76,30 +76,42 @@ Lower `--max_iterations`, or watch the reward curve first:
 tensorboard --logdir logs/skrl/ncr_swarm
 ```
 
-## 4. Rendered video (one RT-core GPU, under 30 min)
+## 4. Rendered video (two chained jobs, under 1 h)
+
+The render step needs the Isaac Lab 3.0 container. Pull it once (the 2.3.2 image is kept):
 
 ```bash
-./train.sh play
+./install.sh render
 ```
 
-This works like the Go2 project's `play.py --video`. The job loads the newest checkpoint and runs 16
-forests. Isaac Lab's renderer records 600 steps (60 s) from a camera that follows `ugv_0` in forest 0.
-Burning cells appear as glowing orange tiles.
+Then:
 
-Rendering needs RT cores, which A100, H100, H200 and B200 GPUs lack. `train.sh` therefore asks
-for an L40S (`--gres=gpu:l40s:1`) for `play`. To use an RTX 6000 instead:
-`RENDER_OPTS="--gres=gpu:rtx6000:1 --mem=32GB --time=00:30:00" ./train.sh play`.
-If the job lands on a GPU without RT cores, it stops with a message saying so.
+```bash
+./train.sh video
+```
+
+This submits two jobs; the second starts only if the first succeeds:
+
+1. **`record`** (any GPU, Isaac Lab 2.3.2): loads the newest checkpoint, runs 16 forests for 600 steps
+   (60 s), and saves forest 0 to `logs/replay/replay.npz`: the robots' positions and joints 30 times per
+   second, the fire grid, and the forest mesh.
+2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
+   Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that follows the
+   ground robots. Burning cells show as glowing orange blocks.
+
+Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
+the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_7200.pt`.
+To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=00:45:00" ./train.sh video`.
 
 To copy the video to your laptop (same login host as `ssh`):
 
 ```bash
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/skrl/ncr_swarm/<run>/videos/play/rl-video-step-0.mp4 .
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/swarm.mp4 .
 ```
 
 The `Videos:` lines at the end of `logs/train_<id>.out` give the exact path. You can also use
 [Open OnDemand](https://services.rt.nyu.edu/docs/hpc/ood/ood_intro/): go to **Files → Home Directory →
-wildfire_swarm/logs/skrl/ncr_swarm/**, then use **Download**. In VS Code Remote-SSH, right-click the
+wildfire_swarm/logs/replay/**, then use **Download**. In VS Code Remote-SSH, right-click the
 file and choose **Download…**.
 
 `logs/` is git-ignored. Delete old runs when you no longer need them (`myquota` shows home usage).
@@ -114,4 +126,5 @@ file and choose **Download…**.
 | `No such file ... isaac-lab_2.3.2.sif` | run `./install.sh` first (or again, if scratch was purged) |
 | `CANCELLED` with low GPU use | Torch cancels jobs that leave the GPU idle; increase `--num_envs` |
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
-| `needs an RT-core GPU` | `play` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
+| `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
+| `PNG frames saved` | the 3.0 image had no mp4 encoder; the frames are in `logs/replay/swarm_frames/` |

@@ -13,8 +13,9 @@ wheel-speed targets. The sensors are Warp ray-casters against the forest mesh.
 The cluster workflow also follows the Go2 project:
 - `install.sh`/`install.slurm` pull the container and download the robot models once.
 - `train.sh`/`train.slurm` train headless on any GPU.
-- `./train.sh play` records a video with Isaac Lab's own `--video` renderer. That needs a GPU with RT
-  cores, so `play` asks for an L40S.
+- `./train.sh video` makes a rendered video in two chained jobs. First the trained policy runs in
+  Isaac Lab 2.3.2 and forest 0 is recorded. Then Isaac Lab 3.0 (Isaac Sim 6.2) replays the recording
+  with the same robot models and renders it with an RTX camera on an L40S.
 
 ## Repository structure
 
@@ -24,7 +25,10 @@ wildfire_swarm/
 ├── train.sh / train.slurm            # 1-GPU job: smoke test, MAPPO training, or rendered video
 ├── scripts/skrl/
 │   ├── train.py                      # Isaac Lab's skrl trainer (+ this project's task import)
-│   └── play.py                       # rollout (trained or random), optional --video
+│   └── play.py                       # rollout (trained or random), optional --record replay.npz
+├── scripts/render/
+│   ├── render_replay.py              # Isaac Lab 3.0: rebuild forest 0 from a recording, render to mp4
+│   └── rtx_probe.py                  # Isaac Lab 3.0: one RTX camera frame, checks rendering works
 ├── source/narrow_corridor_robot/
 │   └── narrow_corridor_robot/tasks/direct/swarm/
 │       ├── swarm_env_cfg.py          # scene, sensors, rates, rewards
@@ -64,16 +68,16 @@ wildfire_swarm/
 ```bash
 ssh at6287@login.torch.hpc.nyu.edu
 cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && cd wildfire_swarm
-./install.sh          # once: container + robot models to /scratch/$USER/ncr_work (CPU job)
+./install.sh render   # once: both containers + robot models to /scratch/$USER/ncr_work (CPU job)
 ./train.sh smoke      # ~10 min: random actions, checks the robots and forest load
 ./train.sh            # MAPPO training (2 h cap)
-./train.sh play       # rendered video of the trained policy, on an RT-core GPU
+./train.sh video      # record the trained policy, then render it on an L40S
 ```
 
-The video is written to `logs/skrl/ncr_swarm/<run>/videos/play/rl-video-step-0.mp4`. Copy it to your laptop with:
+The video is written to `logs/replay/swarm.mp4`. Copy it to your laptop with:
 
 ```bash
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/skrl/ncr_swarm/<run>/videos/play/rl-video-step-0.mp4 .
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/swarm.mp4 .
 ```
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
@@ -84,16 +88,13 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
-| `train.sh play` | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 30 min cap |
+| `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 30 min cap |
+| `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 45 min cap |
 
-**Known issue:** Isaac Sim 5.1's renderer crashes (`librtx.scenedb`) on NVIDIA drivers newer than the
-580 series, and Torch's L40S nodes run driver 610. Rendering is therefore being moved to Isaac Lab 3.0
-(Isaac Sim 6.2), while training stays on 2.3.2:
-
-```bash
-./install.sh render     # also pulls nvcr.io/nvidia/isaac-lab:3.0.0 to /scratch/$USER/ncr_work
-./train.sh rtx3         # L40S: renders one RTX camera frame in Isaac Sim 6.2 to logs/rtx_probe/frame.png
-```
+**Why two Isaac Lab versions:** Isaac Sim 5.1's renderer crashes (`librtx.scenedb`) on NVIDIA drivers
+newer than the 580 series, and Torch's L40S nodes run driver 610. Isaac Sim 6.2 (Isaac Lab 3.0) renders
+there, so only the video's render step uses it; training and the recording stay on 2.3.2.
+`./train.sh rtx3` checks that Isaac Sim 6.2 renders on an L40S (one frame to `logs/rtx_probe/frame.png`).
 
 Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 4096 parallel environments (the smoke test 2048), enough to keep the GPU busy: Torch cancels GPU jobs below 50-60 % utilization.
 Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight to `train.py`.

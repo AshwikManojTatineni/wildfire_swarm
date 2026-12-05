@@ -23,7 +23,7 @@ export APPTAINERENV_TASK="Isaac-NCR-Swarm-Direct-v0"
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif"
-[ "$MODE" = "rtx3" ] && SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_3.0.0.sif"
+{ [ "$MODE" = "render" ] || [ "$MODE" = "rtx3" ]; } && SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_3.0.0.sif"
 [ -f "$SIF_IMAGE" ] || { echo "Missing $SIF_IMAGE; run ./install.sh (or ./install.sh render for 3.0.0) first." >&2; exit 1; }
 ASSET_DIR="/scratch/$USER/ncr_work/assets"
 [ -d "$ASSET_DIR/Isaac" ] || { echo "Robot models missing in $ASSET_DIR; run ./install.sh first." >&2; exit 1; }
@@ -50,8 +50,8 @@ export APPTAINER_TMPDIR="${NODE_TMP}"
 export APPTAINER_CACHEDIR="${NODE_TMP}/apptainer-cache"
 
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
-if { [ "$MODE" = "play" ] || [ "$MODE" = "rtxcheck" ] || [ "$MODE" = "rtx3" ]; } && nvidia-smi --query-gpu=name --format=csv,noheader | grep -qE "A100|H100|H200|B200"; then
-  echo "play renders with RTX and needs an RT-core GPU (L4, L40S, RTX 6000); this node has none." >&2
+if { [ "$MODE" = "render" ] || [ "$MODE" = "rtx3" ]; } && nvidia-smi --query-gpu=name --format=csv,noheader | grep -qE "A100|H100|H200|B200"; then
+  echo "$MODE renders with RTX and needs an RT-core GPU (L4, L40S, RTX 6000); this node has none." >&2
   exit 1
 fi
 
@@ -84,12 +84,12 @@ $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/sou
 
 if [ "$MODE" = "smoke" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
-elif [ "$MODE" = "rtxcheck" ]; then
-  timeout 300 $ISAACLAB -p /workspace/isaaclab/scripts/tutorials/00_sim/create_empty.py --headless --enable_cameras     || [ $? -eq 124 ]
 elif [ "$MODE" = "rtx3" ]; then
   $ISAACLAB -p scripts/render/rtx_probe.py --out logs/rtx_probe
-elif [ "$MODE" = "play" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --video --video_length 600 --headless $TRAIN_ARGS
+elif [ "$MODE" = "record" ]; then
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --record logs/replay/replay.npz --headless $TRAIN_ARGS
+elif [ "$MODE" = "render" ]; then
+  $ISAACLAB -p scripts/render/render_replay.py --replay logs/replay/replay.npz --out logs/replay/swarm.mp4
 else
   $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
 fi
