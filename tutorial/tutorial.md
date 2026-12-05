@@ -86,10 +86,9 @@ This works like the Go2 project's `play.py --video`. The job loads the newest ch
 forests. Isaac Lab's renderer records 600 steps (60 s) from a camera that follows `ugv_0` in forest 0.
 Burning cells appear as glowing orange tiles.
 
-Rendering needs RT cores, which A100, H100, H200 and B200 GPUs lack. `train.sh` therefore sends
-`play` to `g2-standard-12`, the partition the Go2 project used. If your account cannot use that
-partition, pick another RT-core GPU, for example:
-`RENDER_OPTS="--constraint=l40s --mem=32GB --time=00:30:00" ./train.sh play`.
+Rendering needs RT cores, which A100, H100, H200 and B200 GPUs lack. `train.sh` therefore asks
+for an L40S (`--gres=gpu:l40s:1`) for `play`. To use an RTX 6000 instead:
+`RENDER_OPTS="--gres=gpu:rtx6000:1 --mem=32GB --time=00:30:00" ./train.sh play`.
 If the job lands on a GPU without RT cores, it stops with a message saying so.
 
 To copy the video to your laptop (same login host as `ssh`):

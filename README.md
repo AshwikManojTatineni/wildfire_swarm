@@ -14,7 +14,7 @@ The cluster workflow also follows the Go2 project:
 - `install.sh`/`install.slurm` pull the container and download the robot models once.
 - `train.sh`/`train.slurm` train headless on any GPU.
 - `./train.sh play` records a video with Isaac Lab's own `--video` renderer. That needs a GPU with RT
-  cores, as Go2 used on `g2-standard-12`.
+  cores, so `play` asks for an L40S.
 
 ## Repository structure
 
@@ -84,10 +84,10 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
-| `train.sh play` | 1 GPU on `g2-standard-12` (RT cores, as in the Go2 project), 32 GB RAM, 30 min cap |
+| `train.sh play` | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 30 min cap |
 
-To render elsewhere, override the partition, for example
-`RENDER_OPTS="--constraint=l40s --mem=32GB --time=00:30:00" ./train.sh play`.
+To render on an RTX 6000 instead:
+`RENDER_OPTS="--gres=gpu:rtx6000:1 --mem=32GB --time=00:30:00" ./train.sh play`.
 
 Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 4096 parallel environments (the smoke test 2048), enough to keep the GPU busy: Torch cancels GPU jobs below 50-60 % utilization.
 Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight to `train.py`.
