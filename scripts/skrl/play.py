@@ -114,9 +114,9 @@ def record(base, k: int, every: int = 8) -> list:
         if count[0] % every == 0:
             o = base._origins()[k]
             frames.append({
-                "uav_pos": base.uav.data.root_pos_w[k] - o,
-                "uav_quat": base.uav.data.root_quat_w[k],
-                "uav_joint": base.uav.data.joint_pos[k],
+                "uav_pos": torch.stack([u.data.root_pos_w[k] - o for u in base.uavs]),
+                "uav_quat": torch.stack([u.data.root_quat_w[k] for u in base.uavs]),
+                "uav_joint": torch.stack([u.data.joint_pos[k] for u in base.uavs]),
                 "ugv_pos": torch.stack([u.data.root_pos_w[k] - o for u in base.ugvs]),
                 "ugv_quat": torch.stack([u.data.root_quat_w[k] for u in base.ugvs]),
                 "ugv_joint": torch.stack([u.data.joint_pos[k] for u in base.ugvs]),
@@ -154,7 +154,7 @@ def save_replay(base, frames: list, path: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     np.savez_compressed(
         path, **data, dt=base.replay_dt, verts=verts, faces=faces, fire_centers=base.fire.centers.cpu().numpy(),
-        uav_joint_names=np.array(base.uav.joint_names), ugv_joint_names=np.array(base.ugvs[0].joint_names),
+        uav_joint_names=np.array(base.uavs[0].joint_names), ugv_joint_names=np.array(base.ugvs[0].joint_names),
     )
     print(f"[INFO] Replay with {len(frames)} frames saved to: {path}")
 

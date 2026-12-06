@@ -18,9 +18,12 @@ from isaaclab_assets.robots.quadcopter import CRAZYFLIE_CFG
 from .forest import forest_tile
 
 TILE = 40.0
-NUM_UGV = 4
+NUM_UAV = 3
+NUM_UGV = 6
+UAV_NAMES = [f"uav_{i}" for i in range(NUM_UAV)]
 UGV_NAMES = [f"ugv_{i}" for i in range(NUM_UGV)]
 MAP_POOL = 8
+SECTIONS = 4
 LIDAR_RAYS = 36
 THERMAL_RAYS = 25
 ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
@@ -36,11 +39,11 @@ class ForestTerrainCfg(SubTerrainBaseCfg):
     roughness_range: tuple[float, float] = (1.5, 3.0)
     clearing_radius: float = 6.0
     clearing_blend: float = 8.0
-    tree_density_range: tuple[float, float] = (1.0, 4.0)
+    tree_density_range: tuple[float, float] = (4.0, 10.0)
     tree_height_range: tuple[float, float] = (4.0, 7.5)
     species_mix: dict = {"birch": 40.0, "spruce": 35.0, "pine": 25.0}
     tree_gap: float = 1.0
-    rock_density_range: tuple[float, float] = (0.5, 2.0)
+    rock_density_range: tuple[float, float] = (1.0, 3.0)
     rock_radius_range: tuple[float, float] = (0.15, 0.4)
 
 
@@ -56,7 +59,26 @@ JETBOT_CFG = ArticulationCfg(
 def _ugv_cfg(i: int) -> ArticulationCfg:
     return JETBOT_CFG.replace(
         prim_path=f"/World/envs/env_.*/UGV_{i}",
-        init_state=ArticulationCfg.InitialStateCfg(pos=(0.5 * (i - 1.5), 0.0, 0.05)),
+        init_state=ArticulationCfg.InitialStateCfg(pos=(0.5 * (i - 2.5), 0.0, 0.05)),
+    )
+
+
+def _uav_cfg(i: int) -> ArticulationCfg:
+    return CRAZYFLIE_CFG.replace(
+        prim_path=f"/World/envs/env_.*/UAV_{i}",
+        spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{ROBOTS}/Bitcraze/Crazyflie/cf2x.usd"),
+        init_state=CRAZYFLIE_CFG.init_state.replace(pos=(1.0 * (i - 1), 0.0, 10.0 + i)),
+    )
+
+
+def _thermal_cfg(i: int) -> RayCasterCfg:
+    return RayCasterCfg(
+        prim_path=f"/World/envs/env_.*/UAV_{i}",
+        ray_alignment="world",
+        pattern_cfg=patterns.GridPatternCfg(resolution=3.0, size=(12.0, 12.0), direction=(0.0, 0.0, -1.0)),
+        max_distance=30.0,
+        update_period=0.1,
+        mesh_prim_paths=["/World/ground"],
     )
 
 
@@ -78,16 +100,16 @@ def _lidar_cfg(i: int) -> RayCasterCfg:
 class SwarmEnvCfg(DirectMARLEnvCfg):
     decimation = 24
     episode_length_s = 90.0
-    possible_agents = ["uav", *UGV_NAMES]
-    action_spaces = {"uav": 2, **{n: 2 for n in UGV_NAMES}}
+    possible_agents = [*UAV_NAMES, *UGV_NAMES]
+    action_spaces = {n: 2 for n in possible_agents}
     observation_spaces = {
-        "uav": 6 + THERMAL_RAYS + MAP_POOL**2,
-        **{n: 6 + LIDAR_RAYS + MAP_POOL**2 for n in UGV_NAMES},
+        **{n: 6 + THERMAL_RAYS + MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) for n in UAV_NAMES},
+        **{n: 6 + LIDAR_RAYS + MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) for n in UGV_NAMES},
     }
     state_space = -1
 
     sim: SimulationCfg = SimulationCfg(dt=1 / 240, render_interval=decimation)
-    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=4096, env_spacing=TILE, replicate_physics=True)
+    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=2048, env_spacing=TILE, replicate_physics=True)
 
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
@@ -106,29 +128,28 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
         debug_vis=False,
     )
 
-    uav: ArticulationCfg = CRAZYFLIE_CFG.replace(
-        prim_path="/World/envs/env_.*/UAV",
-        spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{ROBOTS}/Bitcraze/Crazyflie/cf2x.usd"),
-    )
+    uav_0: ArticulationCfg = _uav_cfg(0)
+    uav_1: ArticulationCfg = _uav_cfg(1)
+    uav_2: ArticulationCfg = _uav_cfg(2)
     ugv_0: ArticulationCfg = _ugv_cfg(0)
     ugv_1: ArticulationCfg = _ugv_cfg(1)
     ugv_2: ArticulationCfg = _ugv_cfg(2)
     ugv_3: ArticulationCfg = _ugv_cfg(3)
+    ugv_4: ArticulationCfg = _ugv_cfg(4)
+    ugv_5: ArticulationCfg = _ugv_cfg(5)
 
-    thermal: RayCasterCfg = RayCasterCfg(
-        prim_path="/World/envs/env_.*/UAV",
-        ray_alignment="world",
-        pattern_cfg=patterns.GridPatternCfg(resolution=3.0, size=(12.0, 12.0), direction=(0.0, 0.0, -1.0)),
-        max_distance=30.0,
-        update_period=0.1,
-        mesh_prim_paths=["/World/ground"],
-    )
+    thermal_0: RayCasterCfg = _thermal_cfg(0)
+    thermal_1: RayCasterCfg = _thermal_cfg(1)
+    thermal_2: RayCasterCfg = _thermal_cfg(2)
     lidar_0: RayCasterCfg = _lidar_cfg(0)
     lidar_1: RayCasterCfg = _lidar_cfg(1)
     lidar_2: RayCasterCfg = _lidar_cfg(2)
     lidar_3: RayCasterCfg = _lidar_cfg(3)
+    lidar_4: RayCasterCfg = _lidar_cfg(4)
+    lidar_5: RayCasterCfg = _lidar_cfg(5)
 
     uav_altitude = 10.0
+    uav_altitude_step = 1.0
     uav_max_speed = 4.0
     ugv_max_speed = 1.0
     ugv_max_yaw_rate = 2.0
@@ -142,8 +163,10 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
 
     fire_cell = 1.0
     fire_spread_prob = 0.05
-    num_ignitions = 2
+    num_ignitions = 4
     ignition_min_radius = 9.0
+    new_zone_prob = 0.02
+    max_zones = 8
     suppress_radius = 3.0
     suppress_rate = 0.5
     dwell_speed = 0.15
@@ -152,8 +175,10 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
 
     rew_suppress = 5.0
     rew_detect = 0.5
-    rew_approach = -0.02
-    rew_collision = -1.0
+    rew_approach = -0.03
+    rew_collision = -2.0
+    rew_cover = 1.0
+    rew_burn = -0.05
     rew_time = -0.01
     rew_fire_out = 20.0
     rew_out_of_bounds = -10.0

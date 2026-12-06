@@ -1,7 +1,9 @@
 # Narrow Corridor High Speed Robot: wildfire swarm in Isaac Lab
 
-One thermal UAV and four ground robots work as a team in a generated forest. The UAV searches for
-hotspots and the ground robots drive to them, stop, and suppress the fire. All five agents are
+Three thermal UAVs and six ground robots work as a team in a dense generated forest. Fire zones
+ignite at random places around the forest. The UAVs search for hotspots and the ground robots drive
+to them, stop, and suppress the fire, while the team spreads out to reach every section of the forest
+and keeps the burned area small. All nine agents are
 trained together with multi-agent PPO (MAPPO, skrl) in Isaac Lab 2.3.2 (Isaac Sim 5.1.0), using
 thousands of parallel forests on one GPU.
 
@@ -43,16 +45,16 @@ wildfire_swarm/
 
 ## The task
 
-| | UAV (`uav`) | Ground robots (`ugv_0..3`) |
+| | UAVs (`uav_0..2`) | Ground robots (`ugv_0..5`) |
 | --- | --- | --- |
-| Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude and 10 m altitude | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
+| Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude at 10, 11 or 12 m | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
 | Action (2) | horizontal velocity, up to 4 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
 | Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view) | 36-ray 2D LiDAR, 10 m range |
-| Observation | position, velocity, 25 thermal readings, 8 x 8 shared map | position, velocity, heading, 36 ranges, 8 x 8 shared map |
+| Observation | position, velocity, 25 thermal readings, 8 x 8 shared map, 4 x 4 coverage map, the other UAVs' positions | position, velocity, heading, 36 ranges, 8 x 8 shared map, 4 x 4 coverage map, the other ground robots' positions |
 
 - **Forest:** each environment sits on a 40 x 40 m tile built the way the LARIAD Offroad-Nav terrain
-  generator does it: Perlin fBm hills, birch, spruce and pine at 1-4 trees per 100 m², and 0.5-2 rocks
+  generator does it: Perlin fBm hills, birch, spruce and pine at 4-10 trees per 100 m² (65-160 trees per tile), and 1-3 rocks
   per 100 m². The middle 6 m is a flat clearing. The hills use LARIAD's default noise (6 octaves,
   persistence 0.3) and are 1.5-3 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
@@ -60,13 +62,17 @@ wildfire_swarm/
   trees (LARIAD's spruce file has no usable geometry, so spruce trunks get a Douglas fir), rock model,
   bushes, blueberry clusters and grass, placed with LARIAD's densities. Each model is loaded once without
   its collision settings and repeated as an instance.
-- **Fire:** a 1 m grid per environment. Two cells ignite at least 9 m from the centre, and fire
-  spreads to neighbouring cells once per second.
-- **Shared map:** the UAV's thermal readings and what the ground robots see within 3 m.
+- **Fire:** a 1 m grid per environment. Four zones ignite at random cells at least 9 m from the
+  centre. During the episode new zones ignite at random unburned cells (2 % chance per second, up to
+  8 zones). Fire spreads to neighbouring cells once per second.
+- **Shared map:** all three UAVs' thermal readings and what the ground robots see within 3 m.
+- **Coverage map:** the tile is split into 4 x 4 sections of 10 x 10 m; a section counts as reached
+  once any robot has been in it.
 - **Suppression:** a ground robot moving slower than 0.15 m/s reduces fire within 3 m by 0.5
   intensity per second.
-- **Team reward:** fire suppressed, new hotspots found, getting closer to known hotspots,
-  collisions, time, and a bonus when the fire is out.
+- **Team reward:** fire suppressed, new hotspots found, distance from each known hotspot to its
+  nearest robot, +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
+  -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
 - **Episode end:** the fire is out, or a robot leaves its tile or flips, or 90 s pass.
 - **Rates:** physics runs at 240 Hz, policy decisions at 10 Hz, and the sensors update at 10 Hz.
 
@@ -104,7 +110,7 @@ newer than the 580 series, and Torch's L40S nodes run driver 610. Isaac Sim 6.2 
 there, so only the video's render step uses it; training and the recording stay on 2.3.2.
 `./train.sh rtx3` checks that Isaac Sim 6.2 renders on an L40S (one frame to `logs/rtx_probe/frame.png`).
 
-Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 4096 parallel environments (the smoke test 2048), enough to keep the GPU busy: Torch cancels GPU jobs below 50-60 % utilization.
+Both jobs use account `torch_pr_742_tandon_advanced`. Training and the smoke test use 2048 parallel environments (each has 9 robots), which keeps GPU utilization above the 50-60 % that Torch requires.
 Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight to `train.py`.
 
 ## Local tests

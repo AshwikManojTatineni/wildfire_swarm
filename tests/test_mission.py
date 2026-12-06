@@ -54,3 +54,26 @@ def test_nearest_hotspot_distance():
 def test_yaw_quat():
     q = mission.yaw_quat(torch.tensor([math.pi]))
     assert torch.allclose(q, torch.tensor([[0.0, 0.0, 0.0, 1.0]]), atol=1e-6)
+
+
+def test_update_coverage_counts_new_sections_once():
+    cover = torch.zeros(2, 4, 4)
+    xy = torch.tensor([[[-19.0, -19.0], [-18.0, -18.0]], [[19.0, 0.5], [50.0, 50.0]]])
+    assert mission.update_coverage(cover, xy, 40.0).tolist() == [1.0, 2.0]
+    assert cover[0, 0, 0] == 1 and cover[1, 3, 2] == 1 and cover[1, 3, 3] == 1
+    assert mission.update_coverage(cover, xy, 40.0).tolist() == [0.0, 0.0]
+
+
+def test_fire_reach_uses_closest_robot_per_hot_cell():
+    centers = torch.tensor([[0.0, 0.0], [10.0, 0.0]])
+    heat = torch.tensor([[1.0, 1.0], [0.0, 0.0]])
+    xy = torch.tensor([[[0.0, 3.0], [10.0, 1.0]], [[0.0, 0.0], [5.0, 5.0]]])
+    assert mission.fire_reach(heat, centers, xy, 0.5).tolist() == [2.0, 0.0]
+
+
+def test_teammates_lists_others_relative():
+    xy = torch.tensor([[[0.0, 0.0], [2.0, 0.0], [0.0, 4.0]]])
+    m = mission.teammates(xy, 2.0)
+    assert m.shape == (1, 3, 4)
+    assert m[0, 0].tolist() == [1.0, 0.0, 0.0, 2.0]
+    assert m[0, 1].tolist() == [-1.0, 0.0, -1.0, 2.0]

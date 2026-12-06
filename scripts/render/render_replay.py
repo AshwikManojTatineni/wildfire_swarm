@@ -333,7 +333,10 @@ def main():
         sun.func("/World/Sun", sun, orientation=(0.35, 0.2, 0.0, 0.91))
 
         cf2x = CRAZYFLIE_CFG.spawn.replace(usd_path=f"{robots}/Bitcraze/Crazyflie/cf2x.usd")
-        uav = Articulation(CRAZYFLIE_CFG.replace(prim_path="/World/UAV", spawn=cf2x))
+        uav_pos, uav_quat, uav_joint = (rp[n] if rp[n].ndim == 3 else rp[n][:, None]
+                                        for n in ("uav_pos", "uav_quat", "uav_joint"))
+        uavs = [Articulation(CRAZYFLIE_CFG.replace(prim_path=f"/World/UAV_{i}", spawn=cf2x))
+                for i in range(uav_pos.shape[1])]
         jetbot = ArticulationCfg(
             spawn=sim_utils.UsdFileCfg(usd_path=f"{robots}/NVIDIA/Jetbot/jetbot.usd", activate_contact_sensors=False),
             actuators={"wheels": ImplicitActuatorCfg(joint_names_expr=[".*_wheel_joint"], stiffness=0.0, damping=None)},
@@ -359,18 +362,19 @@ def main():
             add_trees(lib, trees)
             add_rocks(lib, verts, rocks)
 
-        uav_order = [list(rp["uav_joint_names"]).index(n) for n in uav.joint_names]
+        uav_order = [list(rp["uav_joint_names"]).index(n) for n in uavs[0].joint_names]
         ugv_order = [list(rp["ugv_joint_names"]).index(n) for n in ugvs[0].joint_names]
         points = fire.GetPointsAttr()
         team = rp["ugv_pos"][0]
         target, dist = team.mean(axis=0), 16.0
-        frames = len(rp["uav_pos"])
+        frames = len(uav_pos)
         frame_dir = os.path.splitext(args_cli.out)[0] + "_frames"
         os.makedirs(frame_dir, exist_ok=True)
 
         for t in range(-30, frames):
             k = max(t, 0)
-            place(uav, rp["uav_pos"][k], rp["uav_quat"][k], rp["uav_joint"][k], uav_order)
+            for i, uav in enumerate(uavs):
+                place(uav, uav_pos[k, i], uav_quat[k, i], uav_joint[k, i], uav_order)
             for i, ugv in enumerate(ugvs):
                 place(ugv, rp["ugv_pos"][k, i], rp["ugv_quat"][k, i], rp["ugv_joint"][k, i], ugv_order)
             heat = rp["fire"][k].reshape(-1).astype(np.float32)
@@ -382,7 +386,7 @@ def main():
             dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 10.0, 16.0, 45.0)
             look = np.array([target[0], target[1], target[2] + 0.1])
             aim(camera, look + dist * VIEW, look, sim.device)
-            drone = rp["uav_pos"][k]
+            drone = uav_pos[k, 0]
             aim(drone_cam, drone + 0.9 * DRONE_VIEW, drone - np.array([0.0, 0.0, 0.15]), sim.device)
 
             sim.step()

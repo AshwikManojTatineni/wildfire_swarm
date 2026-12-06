@@ -91,3 +91,13 @@ def test_burnt_out_cell_dies_down():
     for _ in range(100):
         g.step(0.1)
     assert g.intensity[0, 5, 5] == 0.0
+
+
+def test_ignite_picks_fresh_cells_outside_clearing():
+    g = grid(spread_prob=0.0)
+    g.ever[0] = True
+    g.ever[0, 0, 0] = False
+    g.ignite(torch.tensor([0, 1]), 1, 3.0)
+    assert g.burning()[0, 0, 0] and g.burning()[0].sum() == 1
+    hot = g.burning()[1].nonzero()[0]
+    assert g.centers[hot[0], hot[1]].norm() >= 3.0

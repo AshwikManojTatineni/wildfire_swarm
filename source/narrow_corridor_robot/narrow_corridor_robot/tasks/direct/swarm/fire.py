@@ -57,12 +57,17 @@ class FireGrid:
         self.fuel[env_ids] = 1.0
         self.heat[env_ids] = 0.0
         self.ever[env_ids] = False
-        if num_ignitions <= 0 or len(env_ids) == 0:
+        self.ignite(env_ids, num_ignitions, clearing_radius)
+
+    def ignite(self, env_ids: torch.Tensor, count: int, clearing_radius: float) -> None:
+        if count <= 0 or len(env_ids) == 0:
             return
         far = self.centers.norm(dim=-1).flatten() >= clearing_radius
+        fresh = (~self.ever[env_ids]).flatten(1) & (self.fuel[env_ids] > 0).flatten(1)
         score = torch.rand(len(env_ids), self.n * self.n, device=self.device)
         score[:, ~far] = -1.0
-        pick = score.topk(num_ignitions, dim=1).indices
+        score[~fresh] = -1.0
+        pick = score.topk(count, dim=1).indices
         e = env_ids.view(-1, 1).expand_as(pick)
         ix, iy = pick // self.n, pick % self.n
         self.intensity[e, ix, iy] = self.ignition_intensity

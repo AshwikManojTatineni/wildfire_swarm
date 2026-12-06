@@ -53,7 +53,7 @@ This job:
 
 1. prints the GPU it got (`nvidia-smi`);
 2. installs the project package inside the container;
-3. builds 2048 forests, each with one Crazyflie and four Jetbots;
+3. builds 2048 dense forests, each with three Crazyflies and six Jetbots;
 4. runs 600 steps (60 s of simulated time) with random actions.
 
 It runs headless without rendering, so any Torch GPU works.
@@ -88,11 +88,14 @@ holds one eighth of the environments, spread over its eight rows.
 ## 3. Train (one GPU, 2 h cap)
 
 ```bash
-./train.sh                                        # 4096 environments, MAPPO
+./train.sh                                        # 2048 environments, MAPPO
 ./train.sh train --num_envs 8192 --max_iterations 2000   # extra args go to train.py
 ```
 
 skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`.
+
+Checkpoints from the earlier one-UAV, four-Jetbot team do not load into the three-UAV, six-Jetbot
+team, so train again before `./train.sh video`.
 
 If training hits the 2 h cap (`sacct` shows `TIMEOUT`), the checkpoints written so far are kept.
 Lower `--max_iterations`, or watch the reward curve first:
@@ -123,7 +126,7 @@ This submits two jobs; the second starts only if the first succeeds:
    second, the fire grid, and the forest mesh.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that looks down
-   from above the trees at the ground robots, with a close-up of the drone in the top-right corner. The
+   from above the trees at the ground robots, with a close-up of the first drone in the top-right corner. The
    scene is dressed with LARIAD's assets: textured ground, sky, its birch and Douglas fir models at the
    trunk positions (spruce trunks also get a Douglas fir; a cone crown if no model loads), its rock model, and bushes, blueberries
    and grass that keep clear of the robots' paths. Burning cells show as glowing orange blocks, and the
@@ -131,7 +134,7 @@ This submits two jobs; the second starts only if the first succeeds:
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
 the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_6000.pt`.
-Each run builds 64 different forest tiles (hills, 1-4 trees and 0.5-2 rocks per 100 m²), and the 16 recorded
+Each run builds 64 different forest tiles (hills, 4-10 trees and 1-3 rocks per 100 m²), and the 16 recorded
 environments sit on different tiles. To film another forest, pick its environment (0-15) with
 `--replay_env`; to get a new set of 64 forests, change `--seed`:
 `./train.sh video --replay_env 5 --seed 7`.
