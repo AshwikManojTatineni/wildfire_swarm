@@ -118,7 +118,7 @@ This submits two jobs; the second starts only if the first succeeds:
    frames are encoded to mp4 at the end.
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
-the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_7200.pt`.
+the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_6000.pt`.
 Each run builds 64 different forest tiles (hills, 1-4 trees and 0.5-2 rocks per 100 m²), and the 16 recorded
 environments sit on different tiles. To film another forest, pick its environment (0-15) with
 `--replay_env`; to get a new set of 64 forests, change `--seed`:
