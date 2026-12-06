@@ -73,6 +73,18 @@ forest 0 (or `--replay_env`) is saved to `logs/replay/replay.npz`, and the L40S 
 LARIAD's assets to `logs/replay/swarm.mp4`. Use it to check the hills, trees, rocks and vegetation; the
 robots will just wander. It replaces any earlier `replay.npz`.
 
+To see all 64 forest tiles that training uses at once, without a GPU, run on any machine with numpy,
+trimesh and matplotlib:
+
+```bash
+python scripts/terrain_atlas.py            # writes logs/terrain_atlas.png
+python scripts/terrain_atlas.py --seed 7   # the tiles a run with --seed 7 would use
+```
+
+It rebuilds the tiles with the same code and seed as training and draws each one from above: shaded
+hills with 0.5 m contours, trees by species, rocks, and the start clearing. Each column of the sheet
+holds one eighth of the environments, spread over its eight rows.
+
 ## 3. Train (one GPU, 2 h cap)
 
 ```bash
