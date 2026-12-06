@@ -45,37 +45,12 @@ for f in \
 done
 find "$ASSETS" -name "*.usd" -exec ls -lh {} +
 
-TREES="$WORK/assets/Vegetation/Trees"
-VEG="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Vegetation/Trees"
-for f in \
-  Gray_Birch.usd \
-  Norway_Spruce.usd \
-  Douglas_Fir.usd \
-  materials/Gray_Birch_Bark_Mat.mdl \
-  materials/Gray_Birch_Leaves_Mat.mdl \
-  materials/sprucebark_mat.mdl \
-  materials/spruceneedles_v1_mat.mdl \
-  materials/spruceneedles_v2_mat.mdl \
-  materials/spruceneedles_v3_mat.mdl \
-  materials/spruceneedles_v4_mat.mdl \
-  materials/Pine_needles.mdl \
-  materials/TreeBark_10.mdl \
-  materials/textures/alter49_tree4_basecolor.png \
-  materials/textures/alter49_tree4_normal.png \
-  materials/textures/alter49_tree4_roughness.png \
-  materials/textures/alter49_tree7_basecolor.png \
-  materials/textures/alter49_tree7_normal.png \
-  materials/textures/alter49_tree7_roughness.png \
-  materials/textures/alter49_tree10_basecolor.png \
-  materials/textures/alter49_tree10_normal.png \
-  materials/textures/alter49_tree10_roughness.png \
-  materials/textures/hollyprivet_basecolor.png \
-  materials/textures/hollyprivet_normal.png \
-  materials/textures/hollyprivet_roughness.png \
-  materials/textures/spruceneedles_basecolor.png \
-  materials/textures/spruceneedles_normal.png \
-  materials/textures/spruceneedles_roughness.png \
-  materials/textures/pine_needles.png; do
-  [ -s "$TREES/$f" ] || curl -fsSL --create-dirs -o "$TREES/$f" "$VEG/$f"
-done
-du -sh "$TREES"
+LARIAD="$WORK/assets/lariad"
+LARIAD_COMMIT=69640cf19eec1d90214ed4a3615788dd5dc1e3c4
+if [ "$(git -C "$LARIAD" rev-parse HEAD 2>/dev/null)" != "$LARIAD_COMMIT" ]; then
+  rm -rf "$LARIAD"
+  git clone --filter=blob:none --no-checkout https://github.com/LARIAD/Offroad-Nav.git "$LARIAD"
+  git -C "$LARIAD" sparse-checkout set --no-cone '/terrain.generator/data/' '!/terrain.generator/data/textures/*_8k.exr'
+  git -C "$LARIAD" checkout -q "$LARIAD_COMMIT"
+fi
+du -sh "$LARIAD/terrain.generator/data"

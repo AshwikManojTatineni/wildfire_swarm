@@ -28,9 +28,13 @@ VIEW = np.array([-0.45, -0.45, 0.77])
 DRONE_VIEW = np.array([-0.5, -0.5, 0.35])
 BARK = (0.24, 0.15, 0.08)
 LEAVES = (0.10, 0.26, 0.08)
-TREES = {"birch": ("Gray_Birch.usd", 0.020), "spruce": ("Norway_Spruce.usd", 0.035), "pine": ("Douglas_Fir.usd", 0.028)}
-VEGETATION = os.environ.get(
-    "NCR_VEGETATION_ROOT", "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Vegetation/Trees")
+TREES = {"birch": ("Gray_Birch/Gray_Birch.usd", 0.020), "spruce": ("Norway_Spruce/Norway_Spruce.usd", 0.035),
+         "pine": ("Douglas_Fir/Douglas_Fir.usd", 0.028)}
+LARIAD = os.environ.get("NCR_LARIAD_ROOT", "")
+VEG_DENSITY, GRASS_DENSITY = 10.0, 10.0
+CLUSTER_CHANCE, CLUSTER_SIZE, CLUSTER_RADIUS = 0.3, (5, 15), 0.15
+VEG_XY, VEG_Z = (0.7, 1.1), (0.8, 1.0)
+CLEARING = 6.0
 
 
 def add_mesh(path, verts, faces, **material):
@@ -62,7 +66,7 @@ def split_scene(verts, faces):
     face_label = components(faces, len(verts))
     ids, counts = np.unique(face_label, return_counts=True)
     ground_id = ids[counts.argmax()]
-    trees, rock_faces = [], []
+    trees, rocks = [], []
     for c in ids:
         if c == ground_id:
             continue
@@ -76,8 +80,8 @@ def split_scene(verts, faces):
             species = min(TREES, key=lambda k: abs(r / h - TREES[k][1]))
             trees.append((species, xy, z0 + 0.2, h, r))
         else:
-            rock_faces.append(f)
-    rocks = np.concatenate(rock_faces) if rock_faces else np.zeros((0, 3), dtype=faces.dtype)
+            xy = v[:, :2].mean(axis=0)
+            rocks.append((f, xy, z0, float(np.linalg.norm(v[:, :2] - xy, axis=1).max())))
     return faces[face_label == ground_id], trees, rocks
 
 
@@ -101,39 +105,136 @@ def yaw_xyzw(a):
     return (0.0, 0.0, float(np.sin(a / 2)), float(np.cos(a / 2)))
 
 
-def world_height(path):
+def world_size(path):
     from pxr import Usd, UsdGeom
 
     prim = sim_utils.get_current_stage().GetPrimAtPath(path)
     box = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"]).ComputeWorldBound(prim).ComputeAlignedRange()
-    return 0.0 if box.IsEmpty() else float(box.GetSize()[2])
+    return np.zeros(3) if box.IsEmpty() else np.array(box.GetSize())
 
 
-def add_trees(trees):
+def spawn(path, usd, pos, yaw):
+    cfg = sim_utils.UsdFileCfg(usd_path=usd)
+    cfg.func(path, cfg, translation=tuple(float(x) for x in pos), orientation=yaw_xyzw(yaw))
+    prim = sim_utils.get_current_stage().GetPrimAtPath(path)
+    prim.SetInstanceable(True)
+    return prim.GetAttribute("xformOp:scale")
+
+
+def set_scale(scale, sx, sy, sz):
+    scale.Set(type(scale.Get())(sx, sy, sz))
+
+
+class Sized:
+    def __init__(self):
+        self.raw = {}
+
+    def __call__(self, usd, path, scale):
+        if usd not in self.raw:
+            v = scale.Get()
+            self.raw[usd] = world_size(path) / np.array([v[0], v[1], v[2]], dtype=float)
+            print(f"[RENDER] {os.path.basename(usd)}: raw size {np.round(self.raw[usd], 3).tolist()}")
+        if self.raw[usd][2] < 1e-6:
+            raise RuntimeError("model has no geometry")
+        return self.raw[usd]
+
+
+def add_trees(trees, sized):
     rng = np.random.default_rng(0)
     bark = sim_utils.PreviewSurfaceCfg(diffuse_color=BARK, roughness=0.9)
-    unit = {}
     for i, (species, xy, base, h, r) in enumerate(trees):
-        name = TREES[species][0]
-        path, yaw = f"/World/Trees/Tree_{i}", rng.uniform(0, 2 * np.pi)
+        usd = f"{LARIAD}/{TREES[species][0]}"
+        path = f"/World/Trees/Tree_{i}"
         try:
-            tree = sim_utils.UsdFileCfg(usd_path=f"{VEGETATION}/{name}")
-            tree.func(path, tree, translation=(float(xy[0]), float(xy[1]), base), orientation=yaw_xyzw(yaw))
-            if species not in unit:
-                unit[species] = world_height(path)
-                print(f"[RENDER] {name}: {unit[species]:.2f} m tall as loaded")
-            if unit[species] < 1e-3:
-                raise RuntimeError("model has no geometry")
-            scale = sim_utils.get_current_stage().GetPrimAtPath(path).GetAttribute("xformOp:scale")
-            scale.Set(scale.Get() * (h / unit[species]))
+            scale = spawn(path, usd, (xy[0], xy[1], base), rng.uniform(0, 2 * np.pi))
+            raw = sized(usd, path, scale)
+            s = h / raw[2]
+            scale.Set(type(scale.Get())(s, s, s))
         except Exception as err:
             sim_utils.get_current_stage().RemovePrim(path)
-            print(f"[RENDER] tree model {name} unavailable ({err}); drawing a simple tree")
+            print(f"[RENDER] tree model {usd} unavailable ({err}); drawing a simple tree")
             trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
             trunk.func(f"{path}_trunk", trunk, translation=(float(xy[0]), float(xy[1]), base + h / 2))
             crown = sim_utils.ConeCfg(radius=1.0 + 2.0 * r, height=3.5, axis="Z",
                                       visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=LEAVES, roughness=0.8))
             crown.func(f"{path}_crown", crown, translation=(float(xy[0]), float(xy[1]), base + h - 0.3))
+
+
+def add_rocks(verts, rocks, sized):
+    rng = np.random.default_rng(1)
+    usd = f"{LARIAD}/Rock_obj/Rock.usd"
+    fallback = []
+    for i, (f, xy, z0, r) in enumerate(rocks):
+        path = f"/World/Rocks/Rock_{i}"
+        try:
+            scale = spawn(path, usd, (xy[0], xy[1], z0), rng.uniform(0, 2 * np.pi))
+            raw = sized(usd, path, scale)
+            s = 2.0 * r / max(raw[0], raw[1])
+            scale.Set(type(scale.Get())(s, s, s))
+        except Exception as err:
+            sim_utils.get_current_stage().RemovePrim(path)
+            if not fallback:
+                print(f"[RENDER] rock model unavailable ({err}); using the training rocks")
+            fallback.append(f)
+    if fallback:
+        add_mesh("/World/RockMesh", verts, np.concatenate(fallback), diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
+
+
+def free_spots(rng, n, lo, hi, blocked, gap):
+    pts = rng.uniform(lo * 0.98, hi * 0.98, size=(n, 2))
+    if len(blocked):
+        d = np.sqrt(((pts[:, None, :] - blocked[None, :, :2]) ** 2).sum(-1)) - blocked[None, :, 2]
+        pts = pts[d.min(axis=1) > gap]
+    return pts
+
+
+def add_vegetation(height, lo, hi, trees, rocks, path_xy):
+    rng = np.random.default_rng(2)
+    area = float(np.prod(hi - lo))
+    blocked = np.array([[t[1][0], t[1][1], t[4]] for t in trees] + [[r[1][0], r[1][1], r[3]] for r in rocks]
+                       + [[p[0], p[1], 0.3] for p in path_xy] + [[0.0, 0.0, CLEARING]]).reshape(-1, 3)
+    placed = 0
+    for i, c in enumerate(free_spots(rng, int(VEG_DENSITY * area / 100), lo, hi, blocked, 0.4)):
+        if rng.random() < CLUSTER_CHANCE:
+            usd = f"{LARIAD}/Blueberry_obj/Blueberry.usd"
+            group = c + rng.normal(0, CLUSTER_RADIUS, size=(rng.integers(*CLUSTER_SIZE, endpoint=True), 2))
+        else:
+            usd, group = f"{LARIAD}/Bush_obj/Bush.usd", c[None]
+        for j, xy in enumerate(group):
+            sxy, sz = rng.uniform(*VEG_XY), rng.uniform(*VEG_Z)
+            z = float(height(xy[None])[0])
+            set_scale(spawn(f"/World/Vegetation/Veg_{i}_{j}", usd, (xy[0], xy[1], z), rng.uniform(0, 2 * np.pi)),
+                      sxy, sxy, sxy * sz)
+            placed += 1
+    grass = f"{LARIAD}/Grass_Short_B/Grass_Short_B.usd"
+    trunks = blocked[: len(trees)]
+    for i, xy in enumerate(free_spots(rng, int(GRASS_DENSITY * area / 100), lo, hi, trunks, 0.2)):
+        sxy, sz = 2.0 * rng.uniform(*VEG_XY), rng.uniform(*VEG_Z)
+        z = float(height(xy[None])[0]) - 0.05
+        set_scale(spawn(f"/World/Grass/Grass_{i}", grass, (xy[0], xy[1], z), rng.uniform(0, 2 * np.pi)),
+                  sxy * 0.01, sxy * 0.01, sxy * sz * 0.01)
+        placed += 1
+    print(f"[RENDER] vegetation: {placed} bushes, blueberries and grass patches")
+
+
+def ground_material(path):
+    from pxr import Sdf, UsdShade
+
+    stage = sim_utils.get_current_stage()
+    material = UsdShade.Material.Define(stage, path)
+    shader = UsdShade.Shader.Define(stage, f"{path}/Shader")
+    shader.CreateImplementationSourceAttr().Set(UsdShade.Tokens.sourceAsset)
+    shader.SetSourceAsset(Sdf.AssetPath("OmniPBR.mdl"), "mdl")
+    shader.SetSourceAssetSubIdentifier("OmniPBR", "mdl")
+    material.CreateSurfaceOutput("mdl").ConnectToSource(shader.ConnectableAPI(), "out")
+    for name, tex in (("diffuse_texture", "Albedo"), ("normalmap_texture", "Normal"),
+                      ("ao_texture", "AmbientOcclusion"), ("reflectionroughness_texture", "Roughness")):
+        texture = Sdf.AssetPath(f"{LARIAD}/textures/Steinwurzel_{tex}.tif")
+        shader.CreateInput(name, Sdf.ValueTypeNames.Asset).Set(texture)
+    shader.CreateInput("project_uvw", Sdf.ValueTypeNames.Bool).Set(True)
+    shader.CreateInput("ao_to_diffuse", Sdf.ValueTypeNames.Float).Set(1.0)
+    shader.CreateInput("metallic_constant", Sdf.ValueTypeNames.Float).Set(0.0)
+    return path
 
 
 def fire_boxes(n):
@@ -207,20 +308,34 @@ def main():
         sim = sim_utils.SimulationContext(sim_cfg)
         verts, faces = rp["verts"], rp["faces"]
         ground, trees, rocks = split_scene(verts, faces)
-        print(f"[RENDER] scene: {len(trees)} trees, {len(rocks)} rock faces, tree models from {VEGETATION}")
+        lariad = os.path.isdir(LARIAD)
+        source = LARIAD if lariad else "missing"
+        print(f"[RENDER] scene: {len(trees)} trees, {len(rocks)} rocks, LARIAD assets: {source}")
         add_mesh("/World/Ground", verts, ground, diffuse_color=(0.24, 0.28, 0.13), roughness=1.0)
-        if len(rocks):
-            add_mesh("/World/Rocks", verts, rocks, diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
-        add_trees(trees)
+        height = ground_lookup(verts, ground)
+        if lariad:
+            sim_utils.bind_visual_material("/World/Ground", ground_material("/World/GroundMaterial"))
+            sized = Sized()
+            add_trees(trees, sized)
+            add_rocks(verts, rocks, sized)
+            g = verts[np.unique(ground)][:, :2]
+            add_vegetation(height, g.min(axis=0), g.max(axis=0), trees, rocks, rp["ugv_pos"][::5].reshape(-1, 3)[:, :2])
+        else:
+            add_trees(trees, Sized())
+            if rocks:
+                add_mesh("/World/RockMesh", verts, np.concatenate([r[0] for r in rocks]),
+                         diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
         centers = rp["fire_centers"].reshape(-1, 2)
-        fire_base = ground_lookup(verts, ground)(centers)
+        fire_base = height(centers)
         corners, fire_faces = fire_boxes(len(centers))
         heat = rp["fire"][0].reshape(-1).astype(np.float32)
         fire = add_mesh("/World/Fire", fire_points(corners, centers, fire_base, heat), fire_faces,
                         diffuse_color=(1.0, 0.25, 0.0), emissive_color=(1.0, 0.35, 0.0))
-        sky = sim_utils.DomeLightCfg(intensity=900.0, color=(0.7, 0.8, 1.0))
+        hdr = f"{LARIAD}/textures/autumn_park_2k.hdr"
+        sky = (sim_utils.DomeLightCfg(intensity=1000.0, texture_file=hdr, texture_format="latlong") if lariad
+               else sim_utils.DomeLightCfg(intensity=900.0, color=(0.7, 0.8, 1.0)))
         sky.func("/World/Sky", sky)
-        sun = sim_utils.DistantLightCfg(intensity=1500.0, color=(1.0, 0.93, 0.8), angle=1.0)
+        sun = sim_utils.DistantLightCfg(intensity=1000.0, color=(1.0, 0.93, 0.8), angle=1.0)
         sun.func("/World/Sun", sun, orientation=(0.35, 0.2, 0.0, 0.91))
 
         cf2x = CRAZYFLIE_CFG.spawn.replace(usd_path=f"{robots}/Bitcraze/Crazyflie/cf2x.usd")
@@ -232,7 +347,7 @@ def main():
         ugvs = [Articulation(jetbot.replace(prim_path=f"/World/UGV_{i}")) for i in range(rp["ugv_pos"].shape[1])]
 
         renderer = IsaacRtxRendererCfg(global_settings=IsaacRtxRendererGlobalSettingsCfg(
-            antialiasing_mode="TAA", enable_dl_denoiser=False, samples_per_pixel=4,
+            antialiasing_mode="TAA", enable_dl_denoiser=False, samples_per_pixel=12,
             enable_ambient_occlusion=True, enable_global_illumination=True,
         ))
         camera = make_camera("/World/Main", args_cli.height, args_cli.width, 24.0, renderer)

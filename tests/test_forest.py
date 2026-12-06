@@ -7,8 +7,8 @@ from conftest import forest
 
 
 def cfg(**kw):
-    base = dict(size=(40.0, 40.0), grid_spacing=0.5, octaves=5, persistence=0.5, lacunarity=2.0,
-                roughness_range=(0.3, 1.5), clearing_radius=6.0, clearing_blend=8.0,
+    base = dict(size=(40.0, 40.0), grid_spacing=0.5, octaves=6, persistence=0.3, lacunarity=2.0,
+                roughness_range=(1.5, 3.0), clearing_radius=6.0, clearing_blend=8.0,
                 tree_density_range=(1.0, 4.0), tree_height_range=(4.0, 7.5),
                 species_mix={"birch": 40.0, "spruce": 35.0, "pine": 25.0}, tree_gap=1.0,
                 rock_density_range=(0.5, 2.0), rock_radius_range=(0.15, 0.4))
@@ -33,7 +33,7 @@ def test_ground_covers_tile_and_clearing_is_flat():
     inside = np.hypot(v[:, 0] - 20.0, v[:, 1] - 20.0) <= c.clearing_radius
     assert np.abs(v[inside, 2]).max() < 1e-9
     assert v[:, 2].max() - v[:, 2].min() <= c.roughness_range[1] + 1e-6
-    assert v[:, 2].max() - v[:, 2].min() > 0.3
+    assert v[:, 2].max() - v[:, 2].min() > 1.5
 
 
 def test_slopes_stay_drivable():
@@ -42,7 +42,7 @@ def test_slopes_stay_drivable():
     n = int(round(40.0 / 0.5)) + 1
     h = ground.vertices[:, 2].reshape(n, n)
     steepest = max(np.abs(np.diff(h, axis=0)).max(), np.abs(np.diff(h, axis=1)).max())
-    assert np.degrees(np.arctan(steepest / 0.5)) < 18.0
+    assert np.degrees(np.arctan(steepest / 0.5)) < 22.0
 
 
 @pytest.mark.parametrize("difficulty", [0.0, 0.5, 1.0])

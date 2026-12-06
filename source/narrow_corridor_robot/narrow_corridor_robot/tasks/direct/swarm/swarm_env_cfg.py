@@ -30,10 +30,10 @@ ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 class ForestTerrainCfg(SubTerrainBaseCfg):
     function = forest_tile
     grid_spacing: float = 0.5
-    octaves: int = 5
-    persistence: float = 0.5
+    octaves: int = 6
+    persistence: float = 0.3
     lacunarity: float = 2.0
-    roughness_range: tuple[float, float] = (0.3, 1.5)
+    roughness_range: tuple[float, float] = (1.5, 3.0)
     clearing_radius: float = 6.0
     clearing_blend: float = 8.0
     tree_density_range: tuple[float, float] = (1.0, 4.0)

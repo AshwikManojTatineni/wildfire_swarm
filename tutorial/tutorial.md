@@ -36,8 +36,9 @@ tail -F logs/install_<id>.out
 `at6287@nyu.edu`). On a CPU node, the job pulls `nvcr.io/nvidia/isaac-lab:2.3.2` into
 `/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif`. It then downloads four small USD files from NVIDIA's
 asset server into `/scratch/$USER/ncr_work/assets`: the Jetbot, the Crazyflie, and one configuration
-file each, plus NVIDIA's birch, spruce and Douglas fir tree models with their materials (used only
-for the video). GPU jobs read the models from there, so they need no internet access. Anything already
+file each. It also checks out the asset folder of the LARIAD Offroad-Nav terrain generator (about
+0.9 GB: trees, bushes, grass, rock, ground textures and sky) into `/scratch/$USER/ncr_work/assets/lariad`,
+used only for the video. GPU jobs read the models from there, so they need no internet access. Anything already
 present is skipped, so if you installed before, run `./install.sh` again and it only adds the models.
 The log ends by listing the `.sif` file (about 15-20 GB) and the four `.usd` files.
 
@@ -98,9 +99,11 @@ This submits two jobs; the second starts only if the first succeeds:
    second, the fire grid, and the forest mesh.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that looks down
-   from above the trees at the ground robots, with a close-up of the drone in the top-right corner. Trunks become NVIDIA birch,
-   spruce and Douglas fir models (a cone crown if a model cannot load), rocks are kept, burning
-   cells show as glowing orange blocks, and the frames are encoded to mp4 at the end.
+   from above the trees at the ground robots, with a close-up of the drone in the top-right corner. The
+   scene is dressed with LARIAD's assets: textured ground, sky, its birch, spruce and Douglas fir models
+   at the trunk positions (a cone crown if a model cannot load), its rock model, and bushes, blueberries
+   and grass that keep clear of the robots' paths. Burning cells show as glowing orange blocks, and the
+   frames are encoded to mp4 at the end.
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
 the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_7200.pt`.
