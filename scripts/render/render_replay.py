@@ -29,8 +29,11 @@ DRONE_VIEW = np.array([-0.5, -0.5, 0.35])
 BARK = (0.24, 0.15, 0.08)
 LEAVES = (0.10, 0.26, 0.08)
 TREES = {"birch": (("Gray_Birch/Gray_Birch.usd",), 0.020),
-         "spruce": (("Norway_Spruce/Norway_Spruce.usd", "Yew/Yew.usd", "Douglas_Fir/Douglas_Fir.usd"), 0.035),
+         "spruce": (("Norway_Spruce/Norway_Spruce.usd", "Douglas_Fir/Douglas_Fir.usd"), 0.035),
          "pine": (("Douglas_Fir/Douglas_Fir.usd",), 0.028)}
+ROCK, BUSH, BLUEBERRY, GRASS = ("Rock_obj/Rock.usd", "Bush_obj/Bush.usd", "Blueberry_obj/Blueberry.usd",
+                                "Grass_Short_B/Grass_Short_B.usd")
+VEG_HEIGHT = {BUSH: 1.766, BLUEBERRY: 0.387, GRASS: 0.327}
 LARIAD = os.environ.get("NCR_LARIAD_ROOT", "")
 VEG_DENSITY, GRASS_DENSITY = 10.0, 10.0
 CLUSTER_CHANCE, CLUSTER_SIZE, CLUSTER_RADIUS = 0.3, (5, 15), 0.15
@@ -114,79 +117,74 @@ def world_size(path):
     return np.zeros(3) if box.IsEmpty() else np.array(box.GetSize())
 
 
-def spawn(path, usd, pos, yaw):
-    cfg = sim_utils.UsdFileCfg(usd_path=usd)
-    cfg.func(path, cfg, translation=tuple(float(x) for x in pos), orientation=yaw_xyzw(yaw))
-    prim = sim_utils.get_current_stage().GetPrimAtPath(path)
-    prim.SetInstanceable(True)
-    return prim.GetAttribute("xformOp:scale")
+class Library:
+    def __init__(self, names):
+        from pxr import Usd, UsdGeom
+
+        self.stage = sim_utils.get_current_stage()
+        self.size, self.path = {}, {}
+        UsdGeom.Xform.Define(self.stage, "/World/Prototypes")
+        for i, name in enumerate(dict.fromkeys(names)):
+            path = f"/World/Prototypes/P{i}"
+            UsdGeom.Xform.Define(self.stage, path)
+            model = UsdGeom.Xform.Define(self.stage, f"{path}/Model").GetPrim()
+            model.GetReferences().AddReference(f"{LARIAD}/{name}")
+            for attr in model.GetAttributes():
+                if "unitsResolve" in attr.GetName():
+                    model.RemoveProperty(attr.GetName())
+            UsdGeom.Xformable(model).ClearXformOpOrder()
+            for prim in Usd.PrimRange(model):
+                for schema in prim.GetAppliedSchemas():
+                    if schema.startswith(("Physics", "Physx")):
+                        prim.RemoveAppliedSchema(schema)
+            size = world_size(path)
+            print(f"[RENDER] {name}: size {np.round(size, 3).tolist()}")
+            if size[2] > 1e-6:
+                self.size[name], self.path[name] = size, path
+            else:
+                self.stage.RemovePrim(path)
+        UsdGeom.Imageable(self.stage.GetPrimAtPath("/World/Prototypes")).MakeInvisible()
+
+    def place(self, path, name, pos, yaw, scale):
+        from pxr import Gf, UsdGeom
+
+        prim = self.stage.DefinePrim(path, "Xform")
+        prim.GetReferences().AddInternalReference(self.path[name])
+        prim.SetInstanceable(True)
+        xform = UsdGeom.Xformable(prim)
+        xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*(float(x) for x in pos)))
+        xform.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(float(np.cos(yaw / 2)), 0.0, 0.0,
+                                                                         float(np.sin(yaw / 2))))
+        xform.AddScaleOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*(float(x) for x in scale)))
 
 
-def set_scale(scale, sx, sy, sz):
-    scale.Set(type(scale.Get())(sx, sy, sz))
-
-
-class Sized:
-    def __init__(self):
-        self.raw = {}
-        self.broken = set()
-
-    def __call__(self, usd, path, scale):
-        if usd not in self.raw:
-            v = scale.Get()
-            self.raw[usd] = world_size(path) / np.array([v[0], v[1], v[2]], dtype=float)
-            print(f"[RENDER] {os.path.basename(usd)}: raw size {np.round(self.raw[usd], 3).tolist()}")
-        if self.raw[usd][2] < 1e-6:
-            self.broken.add(usd)
-            raise RuntimeError("model has no geometry")
-        return self.raw[usd]
-
-
-def add_trees(trees, sized):
+def add_trees(lib, trees):
     rng = np.random.default_rng(0)
     bark = sim_utils.PreviewSurfaceCfg(diffuse_color=BARK, roughness=0.9)
     for i, (species, xy, base, h, r) in enumerate(trees):
         path, yaw = f"/World/Trees/Tree_{i}", rng.uniform(0, 2 * np.pi)
-        for usd in (f"{LARIAD}/{m}" for m in TREES[species][0]):
-            if usd in sized.broken:
-                continue
-            try:
-                scale = spawn(path, usd, (xy[0], xy[1], base), yaw)
-                raw = sized(usd, path, scale)
-                s = h / raw[2]
-                scale.Set(type(scale.Get())(s, s, s))
-                break
-            except Exception as err:
-                sim_utils.get_current_stage().RemovePrim(path)
-                sized.broken.add(usd)
-                print(f"[RENDER] tree model {usd} unavailable ({err})")
-        else:
-            print(f"[RENDER] no {species} model loads; drawing a simple tree")
-            trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
-            trunk.func(f"{path}_trunk", trunk, translation=(float(xy[0]), float(xy[1]), base + h / 2))
-            crown = sim_utils.ConeCfg(radius=1.0 + 2.0 * r, height=3.5, axis="Z",
-                                      visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=LEAVES, roughness=0.8))
-            crown.func(f"{path}_crown", crown, translation=(float(xy[0]), float(xy[1]), base + h - 0.3))
+        name = next((m for m in TREES[species][0] if m in lib.size), None)
+        if name:
+            s = h / lib.size[name][2]
+            lib.place(path, name, (xy[0], xy[1], base), yaw, (s, s, s))
+            continue
+        trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
+        trunk.func(f"{path}_trunk", trunk, translation=(float(xy[0]), float(xy[1]), base + h / 2))
+        crown = sim_utils.ConeCfg(radius=1.0 + 2.0 * r, height=3.5, axis="Z",
+                                  visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=LEAVES, roughness=0.8))
+        crown.func(f"{path}_crown", crown, translation=(float(xy[0]), float(xy[1]), base + h - 0.3))
 
 
-def add_rocks(verts, rocks, sized):
+def add_rocks(lib, verts, rocks):
+    if ROCK not in lib.size:
+        if rocks:
+            add_mesh("/World/RockMesh", verts, np.concatenate([r[0] for r in rocks]),
+                     diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
+        return
     rng = np.random.default_rng(1)
-    usd = f"{LARIAD}/Rock_obj/Rock.usd"
-    fallback = []
-    for i, (f, xy, z0, r) in enumerate(rocks):
-        path = f"/World/Rocks/Rock_{i}"
-        try:
-            scale = spawn(path, usd, (xy[0], xy[1], z0), rng.uniform(0, 2 * np.pi))
-            raw = sized(usd, path, scale)
-            s = 2.0 * r / max(raw[0], raw[1])
-            scale.Set(type(scale.Get())(s, s, s))
-        except Exception as err:
-            sim_utils.get_current_stage().RemovePrim(path)
-            if not fallback:
-                print(f"[RENDER] rock model unavailable ({err}); using the training rocks")
-            fallback.append(f)
-    if fallback:
-        add_mesh("/World/RockMesh", verts, np.concatenate(fallback), diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
+    for i, (_, xy, z0, r) in enumerate(rocks):
+        s = 2.0 * r / lib.size[ROCK][:2].max()
+        lib.place(f"/World/Rocks/Rock_{i}", ROCK, (xy[0], xy[1], z0 + 0.3 * r), rng.uniform(0, 2 * np.pi), (s, s, s))
 
 
 def free_spots(rng, n, lo, hi, blocked, gap):
@@ -197,32 +195,30 @@ def free_spots(rng, n, lo, hi, blocked, gap):
     return pts
 
 
-def add_vegetation(height, lo, hi, trees, rocks, path_xy):
+def add_vegetation(lib, height, lo, hi, trees, rocks, path_xy):
     rng = np.random.default_rng(2)
     area = float(np.prod(hi - lo))
     blocked = np.array([[t[1][0], t[1][1], t[4]] for t in trees] + [[r[1][0], r[1][1], r[3]] for r in rocks]
                        + [[p[0], p[1], 0.3] for p in path_xy] + [[0.0, 0.0, CLEARING]]).reshape(-1, 3)
+
+    def put(path, name, xy, dz=0.0, patch=1.0):
+        if name not in lib.size:
+            return 0
+        k = VEG_HEIGHT[name] / lib.size[name][2]
+        sxy, sz = rng.uniform(*VEG_XY), rng.uniform(*VEG_Z)
+        z = float(height(xy[None])[0]) + dz
+        lib.place(path, name, (xy[0], xy[1], z), rng.uniform(0, 2 * np.pi), (k * sxy, k * sxy, k * sxy * sz))
+        return 1
+
     placed = 0
     for i, c in enumerate(free_spots(rng, int(VEG_DENSITY * area / 100), lo, hi, blocked, 0.4)):
         if rng.random() < CLUSTER_CHANCE:
-            usd = f"{LARIAD}/Blueberry_obj/Blueberry.usd"
             group = c + rng.normal(0, CLUSTER_RADIUS, size=(rng.integers(*CLUSTER_SIZE, endpoint=True), 2))
+            placed += sum(put(f"/World/Vegetation/Veg_{i}_{j}", BLUEBERRY, xy) for j, xy in enumerate(group))
         else:
-            usd, group = f"{LARIAD}/Bush_obj/Bush.usd", c[None]
-        for j, xy in enumerate(group):
-            sxy, sz = rng.uniform(*VEG_XY), rng.uniform(*VEG_Z)
-            z = float(height(xy[None])[0])
-            set_scale(spawn(f"/World/Vegetation/Veg_{i}_{j}", usd, (xy[0], xy[1], z), rng.uniform(0, 2 * np.pi)),
-                      sxy, sxy, sxy * sz)
-            placed += 1
-    grass = f"{LARIAD}/Grass_Short_B/Grass_Short_B.usd"
-    trunks = blocked[: len(trees)]
-    for i, xy in enumerate(free_spots(rng, int(GRASS_DENSITY * area / 100), lo, hi, trunks, 0.2)):
-        sxy, sz = 2.0 * rng.uniform(*VEG_XY), rng.uniform(*VEG_Z)
-        z = float(height(xy[None])[0]) - 0.05
-        set_scale(spawn(f"/World/Grass/Grass_{i}", grass, (xy[0], xy[1], z), rng.uniform(0, 2 * np.pi)),
-                  sxy * 0.01, sxy * 0.01, sxy * sz * 0.01)
-        placed += 1
+            placed += put(f"/World/Vegetation/Veg_{i}", BUSH, c)
+    for i, xy in enumerate(free_spots(rng, int(GRASS_DENSITY * area / 100), lo, hi, blocked[: len(trees)], 0.2)):
+        placed += put(f"/World/Grass/Grass_{i}", GRASS, xy, dz=-0.05)
     print(f"[RENDER] vegetation: {placed} bushes, blueberries and grass patches")
 
 
@@ -324,16 +320,16 @@ def main():
         height = ground_lookup(verts, ground)
         if lariad:
             sim_utils.bind_visual_material("/World/Ground", ground_material("/World/GroundMaterial"))
-            sized = Sized()
-            add_trees(trees, sized)
-            add_rocks(verts, rocks, sized)
+            lib = Library([m for models, _ in TREES.values() for m in models] + [ROCK, BUSH, BLUEBERRY, GRASS])
+            add_trees(lib, trees)
+            add_rocks(lib, verts, rocks)
             g = verts[np.unique(ground)][:, :2]
-            add_vegetation(height, g.min(axis=0), g.max(axis=0), trees, rocks, rp["ugv_pos"][::5].reshape(-1, 3)[:, :2])
+            path_xy = rp["ugv_pos"][::5].reshape(-1, 3)[:, :2]
+            add_vegetation(lib, height, g.min(axis=0), g.max(axis=0), trees, rocks, path_xy)
         else:
-            add_trees(trees, Sized())
-            if rocks:
-                add_mesh("/World/RockMesh", verts, np.concatenate([r[0] for r in rocks]),
-                         diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
+            lib = Library([])
+            add_trees(lib, trees)
+            add_rocks(lib, verts, rocks)
         centers = rp["fire_centers"].reshape(-1, 2)
         fire_base = height(centers)
         corners, fire_faces = fire_boxes(len(centers))

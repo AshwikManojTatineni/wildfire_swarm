@@ -56,8 +56,10 @@ wildfire_swarm/
   per 100 m². The middle 6 m is a flat clearing. The hills use LARIAD's default noise (6 octaves,
   persistence 0.3) and are 1.5-3 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
-  meshes. The video uses LARIAD's own assets: its textured ground, autumn-park sky, birch, spruce and
-  Douglas fir trees, rock model, bushes, blueberry clusters and grass, placed with LARIAD's densities.
+  meshes. The video uses LARIAD's own assets: its textured ground, autumn-park sky, birch and Douglas fir
+  trees (LARIAD's spruce file has no usable geometry, so spruce trunks get a Douglas fir), rock model,
+  bushes, blueberry clusters and grass, placed with LARIAD's densities. Each model is loaded once without
+  its collision settings and repeated as an instance.
 - **Fire:** a 1 m grid per environment. Two cells ignite at least 9 m from the centre, and fire
   spreads to neighbouring cells once per second.
 - **Shared map:** the UAV's thermal readings and what the ground robots see within 3 m.

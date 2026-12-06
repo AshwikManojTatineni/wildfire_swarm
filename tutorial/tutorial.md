@@ -112,8 +112,8 @@ This submits two jobs; the second starts only if the first succeeds:
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that looks down
    from above the trees at the ground robots, with a close-up of the drone in the top-right corner. The
-   scene is dressed with LARIAD's assets: textured ground, sky, its birch, spruce and Douglas fir models
-   at the trunk positions (a cone crown if a model cannot load), its rock model, and bushes, blueberries
+   scene is dressed with LARIAD's assets: textured ground, sky, its birch and Douglas fir models at the
+   trunk positions (spruce trunks also get a Douglas fir; a cone crown if no model loads), its rock model, and bushes, blueberries
    and grass that keep clear of the robots' paths. Burning cells show as glowing orange blocks, and the
    frames are encoded to mp4 at the end.
 
