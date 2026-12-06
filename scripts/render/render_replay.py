@@ -9,22 +9,31 @@ parser.add_argument("--out", type=str, default="logs/replay/swarm.mp4")
 parser.add_argument("--width", type=int, default=1280)
 parser.add_argument("--height", type=int, default=720)
 parser.add_argument("--subframes", type=int, default=4, help="Extra renders per frame to settle RTX noise.")
+parser.add_argument("--quality", choices=["path", "realtime"], default="path",
+                    help="path: accumulated path tracing with the OptiX denoiser; realtime: RTX real-time mode.")
+parser.add_argument("--spp", type=int, default=16, help="Path-tracing samples per pixel per render call.")
+parser.add_argument("--flame_slots", type=int, default=24, help="Most Flow flame emitters shown at once.")
+parser.add_argument("--no_flow", action="store_true", default=False, help="Skip Omniverse Flow flames.")
 add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True
 
+import glob
+
 import numpy as np
 import torch
+from PIL import Image, ImageDraw
+
+from scene import fire_zones, ground_lookup, split_scene
 
 import isaaclab.sim as sim_utils
 from isaaclab.sensors.camera import CameraCfg
-from isaaclab.sensors.camera.utils import save_images_to_file
 from isaaclab.utils import instantiate
 from isaaclab_physx.renderers import IsaacRtxRendererCfg
 from isaaclab_physx.renderers.isaac_rtx_renderer_cfg import IsaacRtxRendererGlobalSettingsCfg
 
 HOT = 0.1
-VIEW = np.array([-0.45, -0.45, 0.77])
+VIEW = np.array([-0.32, -0.32, 0.89])
 DRONE_VIEW = np.array([-0.5, -0.5, 0.35])
 BARK = (0.24, 0.15, 0.08)
 LEAVES = (0.10, 0.26, 0.08)
@@ -35,10 +44,21 @@ ROCK, BUSH, BLUEBERRY, GRASS = ("Rock_obj/Rock.usd", "Bush_obj/Bush.usd", "Blueb
                                 "Grass_Short_B/Grass_Short_B.usd")
 VEG_HEIGHT = {BUSH: 1.766, BLUEBERRY: 0.387, GRASS: 0.327}
 LARIAD = os.environ.get("NCR_LARIAD_ROOT", "")
-VEG_DENSITY, GRASS_DENSITY = 10.0, 10.0
+VEG_DENSITY, GRASS_DENSITY = 30.0, 20.0
 CLUSTER_CHANCE, CLUSTER_SIZE, CLUSTER_RADIUS = 0.3, (5, 15), 0.15
 VEG_XY, VEG_Z = (0.7, 1.1), (0.8, 1.0)
-CLEARING = 6.0
+CLEARING = 3.0
+FOCAL, APERTURE = 24.0, 20.955
+UAV_COLOR, UGV_COLOR = (255, 214, 0), (0, 200, 255)
+FLOW_SETTINGS = {
+    "/rtx/flow/enabled": True,
+    "/rtx/flow/pathTracingEnabled": True,
+    "/rtx/flow/rayTracedReflectionsEnabled": True,
+    "/rtx/flow/rayTracedTranslucencyEnabled": True,
+    "/rtx/flow/rayTracedShadowsEnabled": True,
+    "/rtx/flow/compositeEnabled": True,
+}
+FLOW_LENGTHS = ("radius", "halfSize", "densityCellSize", "gravity", "velocity", "position")
 
 
 def add_mesh(path, verts, faces, **material):
@@ -53,56 +73,6 @@ def add_mesh(path, verts, faces, **material):
     mat.func(f"{path}_material", mat)
     sim_utils.bind_visual_material(path, f"{path}_material")
     return mesh
-
-
-def components(faces, n_verts):
-    label = np.arange(n_verts)
-    while True:
-        new = label.copy()
-        np.minimum.at(new, faces.reshape(-1), np.repeat(label[faces].min(axis=1), 3))
-        new = new[new]
-        if (new == label).all():
-            return label[faces[:, 0]]
-        label = new
-
-
-def split_scene(verts, faces):
-    face_label = components(faces, len(verts))
-    ids, counts = np.unique(face_label, return_counts=True)
-    ground_id = ids[counts.argmax()]
-    trees, rocks = [], []
-    for c in ids:
-        if c == ground_id:
-            continue
-        f = faces[face_label == c]
-        v = verts[np.unique(f)]
-        z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
-        if z1 - z0 > 2.0:
-            xy = v[:, :2].mean(axis=0)
-            r = float(np.linalg.norm(v[:, :2] - xy, axis=1).max())
-            h = z1 - z0 - 0.2
-            species = min(TREES, key=lambda k: abs(r / h - TREES[k][1]))
-            trees.append((species, xy, z0 + 0.2, h, r))
-        else:
-            xy = v[:, :2].mean(axis=0)
-            rocks.append((f, xy, z0, float(np.linalg.norm(v[:, :2] - xy, axis=1).max())))
-    return faces[face_label == ground_id], trees, rocks
-
-
-def ground_lookup(verts, ground_faces):
-    g = verts[np.unique(ground_faces)]
-    xs = np.unique(np.round(g[:, 0], 4))
-    step = float(np.diff(xs).min())
-    lo = g[:, :2].min(axis=0)
-    idx = np.round((g[:, :2] - lo) / step).astype(int)
-    grid = np.zeros(idx.max(axis=0) + 1)
-    grid[idx[:, 0], idx[:, 1]] = g[:, 2]
-
-    def height(xy):
-        k = np.clip(np.round((xy - lo) / step).astype(int), 0, np.array(grid.shape) - 1)
-        return grid[k[:, 0], k[:, 1]]
-
-    return height
 
 
 def yaw_xyzw(a):
@@ -249,8 +219,8 @@ def fire_boxes(n):
     return corners, faces
 
 
-def fire_points(corners, centers, base, heat):
-    h = np.where(heat > HOT, 0.3 + 1.2 * heat, 0.0)[:, None, None]
+def fire_points(corners, centers, base, heat, height=1.2):
+    h = np.where(heat > HOT, 0.1 + height * heat, 0.0)[:, None, None]
     size = np.where(heat > HOT, 0.9, 0.0)[:, None, None]
     pts = corners[None] * np.concatenate([size, size, h], axis=-1)
     pts[..., :2] += centers[:, None, :]
@@ -288,6 +258,163 @@ def make_camera(path, height, width, focal, renderer):
     ))
 
 
+def renderer_cfg():
+    if args_cli.quality == "realtime":
+        return IsaacRtxRendererCfg(global_settings=IsaacRtxRendererGlobalSettingsCfg(
+            antialiasing_mode="DLAA", enable_dl_denoiser=True, samples_per_pixel=8, max_bounces=6,
+            enable_ambient_occlusion=True, enable_global_illumination=True, enable_reflections=True,
+            enable_translucency=True, carb_settings=FLOW_SETTINGS,
+        ))
+    total = args_cli.spp * (args_cli.subframes + 1)
+    return IsaacRtxRendererCfg(global_settings=IsaacRtxRendererGlobalSettingsCfg(
+        enable_reflections=True, enable_translucency=True, carb_settings={
+            "/rtx/rendermode": "PathTracing",
+            "/rtx/pathtracing/spp": args_cli.spp,
+            "/rtx/pathtracing/totalSpp": total,
+            "/rtx/pathtracing/maxBounces": 6,
+            "/rtx/pathtracing/maxSpecularAndTransmissionBounces": 6,
+            "/rtx/pathtracing/optixDenoiser/enabled": True,
+            "/rtx/pathtracing/fireflyFilter/enabled": True,
+            "/rtx/resetPtAccumOnAnimTimeChange": True,
+            **FLOW_SETTINGS,
+        },
+    ))
+
+
+def spread_pick(points, weight, count, gap):
+    order, keep = np.argsort(-weight), []
+    for i in order:
+        if weight[i] <= 0 or len(keep) == count:
+            break
+        if all(np.linalg.norm(points[i] - points[j]) >= gap for j in keep):
+            keep.append(i)
+    return keep
+
+
+class Flames:
+    def __init__(self, slots):
+        from pxr import Gf, Usd, UsdGeom
+
+        from isaaclab.sim.utils import enable_extension, get_extension_path
+
+        self.stage = sim_utils.get_current_stage()
+        enable_extension("omni.flowusd")
+        root = get_extension_path("omni.flowusd")
+        files = sorted(glob.glob(f"{root}/**/*.usd*", recursive=True))
+        print(f"[RENDER] Flow extension at {root}, {len(files)} USD files")
+        fire = [f for f in files if "fire" in os.path.basename(f).lower()]
+        if not fire:
+            raise RuntimeError(f"no fire preset among {[os.path.basename(f) for f in files][:40]}")
+        preset = min(fire, key=len)
+        scale = UsdGeom.GetStageMetersPerUnit(Usd.Stage.Open(preset)) / UsdGeom.GetStageMetersPerUnit(self.stage)
+        print(f"[RENDER] Flow preset {preset}, unit scale {scale}")
+        base = self.stage.DefinePrim("/World/Flames/Preset", "Xform")
+        base.GetReferences().AddReference(preset)
+        prims = list(Usd.PrimRange(base))
+        print("[RENDER] Flow prims: " + ", ".join(f"{p.GetName()}:{p.GetTypeName()}" for p in prims))
+        for prim in prims:
+            for attr in prim.GetAttributes():
+                value = attr.Get()
+                if scale != 1.0 and value is not None and attr.GetName().split(":")[-1] in FLOW_LENGTHS:
+                    attr.Set(value * scale)
+                if attr.GetName().split(":")[-1] == "densityCellSize":
+                    attr.Set(0.08)
+        template = next(p for p in prims if "emitter" in p.GetTypeName().lower())
+        self.emitters, self.xforms = [], []
+        for i in range(slots):
+            xform = UsdGeom.Xform.Define(self.stage, f"/World/Flames/Zone_{i}")
+            self.xforms.append(xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble))
+            self.xforms[-1].Set(Gf.Vec3d(0.0, 0.0, -50.0))
+            emitter = self.stage.DefinePrim(f"/World/Flames/Zone_{i}/Emitter", template.GetTypeName())
+            for attr in template.GetAttributes():
+                value = attr.Get()
+                if value is not None:
+                    emitter.CreateAttribute(attr.GetName(), attr.GetTypeName()).Set(value)
+            self.emitters.append(emitter)
+            self._set(emitter, "enabled", False)
+        self._set(template, "enabled", False)
+        print(f"[RENDER] Flow flames: {slots} emitters of type {template.GetTypeName()}")
+
+    @staticmethod
+    def _set(prim, name, value):
+        attr = prim.GetAttribute(name)
+        if attr:
+            attr.Set(value)
+
+    def update(self, cells, base, flame):
+        from pxr import Gf
+
+        for i, (emitter, op) in enumerate(zip(self.emitters, self.xforms)):
+            on = i < len(cells)
+            if on:
+                c = cells[i]
+                op.Set(Gf.Vec3d(float(c[0]), float(c[1]), float(base[i]) + 0.15))
+                self._set(emitter, "radius", float(np.clip(0.35 + 0.3 * flame[i], 0.35, 1.2)))
+                self._set(emitter, "position", Gf.Vec3f(0.0, 0.0, 0.0))
+            self._set(emitter, "enabled", on)
+
+
+class FireLights:
+    def __init__(self, count):
+        from pxr import Gf, UsdGeom, UsdLux
+
+        stage = sim_utils.get_current_stage()
+        self.lights, self.ops = [], []
+        for i in range(count):
+            light = UsdLux.SphereLight.Define(stage, f"/World/FireLights/Light_{i}")
+            light.CreateRadiusAttr(0.4)
+            light.CreateColorAttr(Gf.Vec3f(1.0, 0.45, 0.12))
+            light.CreateIntensityAttr(0.0)
+            self.lights.append(light)
+            self.ops.append(UsdGeom.Xformable(light).AddTranslateOp(UsdGeom.XformOp.PrecisionDouble))
+
+    def update(self, points, base, power):
+        from pxr import Gf
+
+        for i, (light, op) in enumerate(zip(self.lights, self.ops)):
+            on = i < len(points)
+            light.GetIntensityAttr().Set(float(60000.0 * power[i]) if on else 0.0)
+            if on:
+                op.Set(Gf.Vec3d(float(points[i][0]), float(points[i][1]), float(base[i]) + 1.2))
+
+
+def project(eye, target, pts, width, height):
+    forward = (target - eye) / np.linalg.norm(target - eye)
+    right = np.cross(forward, [0.0, 0.0, 1.0])
+    right /= np.linalg.norm(right)
+    up = np.cross(right, forward)
+    rel = pts - eye
+    depth = rel @ forward
+    f = width * FOCAL / APERTURE
+    u = width / 2 + f * (rel @ right) / np.maximum(depth, 1e-3)
+    v = height / 2 - f * (rel @ up) / np.maximum(depth, 1e-3)
+    return np.stack([u, v], axis=1), depth > 0.1
+
+
+def draw_signals(img, pix, ok, names, colors, phase):
+    draw = ImageDraw.Draw(img, "RGBA")
+    for (u, v), visible, name, color in zip(pix, ok, names, colors):
+        if not visible or not (-40 < u < img.width + 40 and -40 < v < img.height + 40):
+            continue
+        for k in range(3):
+            r = 8 + 9 * ((phase + k / 3) % 1.0) * 3
+            alpha = int(220 * (1 - ((phase + k / 3) % 1.0)))
+            draw.ellipse((u - r, v - r, u + r, v + r), outline=(*color, alpha), width=2)
+        draw.ellipse((u - 5, v - 5, u + 5, v + 5), fill=(*color, 255), outline=(0, 0, 0, 255))
+        draw.line((u + 6, v - 6, u + 16, v - 16), fill=(*color, 230), width=2)
+        draw.rectangle((u + 16, v - 27, u + 16 + 7 * len(name), v - 14), fill=(0, 0, 0, 150))
+        draw.text((u + 18, v - 27), name, fill=(*color, 255))
+
+
+def legend(img):
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.rectangle((10, img.height - 52, 260, img.height - 10), fill=(0, 0, 0, 140))
+    draw.ellipse((20, img.height - 44, 30, img.height - 34), fill=(*UAV_COLOR, 255))
+    draw.text((38, img.height - 45), "UAV signal (thermal drone)", fill=(255, 255, 255, 255))
+    draw.ellipse((20, img.height - 28, 30, img.height - 18), fill=(*UGV_COLOR, 255))
+    draw.text((38, img.height - 29), "AMR signal (under canopy)", fill=(255, 255, 255, 255))
+
+
 def compose(main, inset):
     frame = main.clone()
     h, w = inset.shape[:2]
@@ -319,6 +446,7 @@ def main():
         height = ground_lookup(verts, ground)
         if lariad:
             sim_utils.bind_visual_material("/World/Ground", ground_material("/World/GroundMaterial"))
+        n = rp["fire"].shape[-1]
         centers = rp["fire_centers"].reshape(-1, 2)
         fire_base = height(centers)
         corners, fire_faces = fire_boxes(len(centers))
@@ -333,8 +461,8 @@ def main():
         sun.func("/World/Sun", sun, orientation=(0.35, 0.2, 0.0, 0.91))
 
         cf2x = CRAZYFLIE_CFG.spawn.replace(usd_path=f"{robots}/Bitcraze/Crazyflie/cf2x.usd")
-        uav_pos, uav_quat, uav_joint = (rp[n] if rp[n].ndim == 3 else rp[n][:, None]
-                                        for n in ("uav_pos", "uav_quat", "uav_joint"))
+        uav_pos, uav_quat, uav_joint = (rp[k] if rp[k].ndim == 3 else rp[k][:, None]
+                                        for k in ("uav_pos", "uav_quat", "uav_joint"))
         uavs = [Articulation(CRAZYFLIE_CFG.replace(prim_path=f"/World/UAV_{i}", spawn=cf2x))
                 for i in range(uav_pos.shape[1])]
         jetbot = ArticulationCfg(
@@ -343,12 +471,9 @@ def main():
         )
         ugvs = [Articulation(jetbot.replace(prim_path=f"/World/UGV_{i}")) for i in range(rp["ugv_pos"].shape[1])]
 
-        renderer = IsaacRtxRendererCfg(global_settings=IsaacRtxRendererGlobalSettingsCfg(
-            antialiasing_mode="TAA", enable_dl_denoiser=False, samples_per_pixel=12,
-            enable_ambient_occlusion=True, enable_global_illumination=True,
-        ))
-        camera = make_camera("/World/Main", args_cli.height, args_cli.width, 24.0, renderer)
-        drone_cam = make_camera("/World/Drone", args_cli.height // 3, args_cli.width // 3, 24.0, renderer)
+        renderer = renderer_cfg()
+        camera = make_camera("/World/Main", args_cli.height, args_cli.width, FOCAL, renderer)
+        drone_cam = make_camera("/World/Drone", args_cli.height // 3, args_cli.width // 3, FOCAL, renderer)
         sim.reset()
         if lariad:
             lib = Library([m for models, _ in TREES.values() for m in models] + [ROCK, BUSH, BLUEBERRY, GRASS])
@@ -362,14 +487,26 @@ def main():
             add_trees(lib, trees)
             add_rocks(lib, verts, rocks)
 
-        uav_order = [list(rp["uav_joint_names"]).index(n) for n in uavs[0].joint_names]
-        ugv_order = [list(rp["ugv_joint_names"]).index(n) for n in ugvs[0].joint_names]
+        flames = None
+        if not args_cli.no_flow:
+            try:
+                flames = Flames(args_cli.flame_slots)
+            except Exception as exc:
+                print(f"[RENDER] Flow flames unavailable, keeping glowing fire cells: {exc!r}")
+        lights = FireLights(8)
+        flame_map = rp["flame"] if "flame" in rp.files else None
+        names = [f"UAV {i}" for i in range(uav_pos.shape[1])] + [f"AMR {i}" for i in range(rp["ugv_pos"].shape[1])]
+        colors = [UAV_COLOR] * uav_pos.shape[1] + [UGV_COLOR] * rp["ugv_pos"].shape[1]
+
+        uav_order = [list(rp["uav_joint_names"]).index(k) for k in uavs[0].joint_names]
+        ugv_order = [list(rp["ugv_joint_names"]).index(k) for k in ugvs[0].joint_names]
         points = fire.GetPointsAttr()
         team = rp["ugv_pos"][0]
-        target, dist = team.mean(axis=0), 16.0
+        target, dist = team.mean(axis=0), 18.0
         frames = len(uav_pos)
         frame_dir = os.path.splitext(args_cli.out)[0] + "_frames"
         os.makedirs(frame_dir, exist_ok=True)
+        print(f"[RENDER] quality {args_cli.quality}, {args_cli.spp} spp x {args_cli.subframes + 1} renders per frame")
 
         for t in range(-30, frames):
             k = max(t, 0)
@@ -378,14 +515,26 @@ def main():
             for i, ugv in enumerate(ugvs):
                 place(ugv, rp["ugv_pos"][k, i], rp["ugv_quat"][k, i], rp["ugv_joint"][k, i], ugv_order)
             heat = rp["fire"][k].reshape(-1).astype(np.float32)
-            points.Set(Vt.Vec3fArray.FromNumpy(fire_points(corners, centers, fire_base, heat)))
+            flame = (flame_map[k].reshape(-1).astype(np.float32) if flame_map is not None
+                     else np.where(heat > HOT, 1.5 * heat, 0.0))
+            points.Set(Vt.Vec3fArray.FromNumpy(fire_points(corners, centers, fire_base, heat,
+                                                           0.15 if flames else 1.2)))
+            burning = np.nonzero(heat > HOT)[0]
+            if flames:
+                pick = burning[spread_pick(centers[burning], flame[burning] + heat[burning], args_cli.flame_slots, 1.2)]
+                flames.update(centers[pick], fire_base[pick], flame[pick])
+            zones = fire_zones(heat.reshape(n, n), rp["fire_centers"], HOT)
+            zones = sorted(zones, key=lambda z: -z[1].sum())[:8]
+            lights.update([z[2] for z in zones], height(np.array([z[2] for z in zones]).reshape(-1, 2)),
+                          [min(z[1].sum() / 6.0, 1.5) for z in zones])
 
             team = rp["ugv_pos"][k]
             spread = np.linalg.norm(team[:, :2] - team[:, :2].mean(axis=0), axis=1).max()
             target = 0.93 * target + 0.07 * team.mean(axis=0)
-            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 10.0, 16.0, 45.0)
+            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 12.0, 18.0, 45.0)
             look = np.array([target[0], target[1], target[2] + 0.1])
-            aim(camera, look + dist * VIEW, look, sim.device)
+            eye = look + dist * VIEW
+            aim(camera, eye, look, sim.device)
             drone = uav_pos[k, 0]
             aim(drone_cam, drone + 0.9 * DRONE_VIEW, drone - np.array([0.0, 0.0, 0.15]), sim.device)
 
@@ -397,7 +546,12 @@ def main():
             if t < 0:
                 continue
             frame = compose(camera.data.output["rgb"].torch[0, ..., :3], drone_cam.data.output["rgb"].torch[0, ..., :3])
-            save_images_to_file(frame[None].float() / 255.0, os.path.join(frame_dir, f"{t:05d}.png"))
+            img = Image.fromarray(frame.cpu().numpy().astype(np.uint8))
+            nodes = np.concatenate([uav_pos[k], rp["ugv_pos"][k] + np.array([0.0, 0.0, 0.1])])
+            pix, ok = project(eye, look, nodes, args_cli.width, args_cli.height)
+            draw_signals(img, pix, ok, names, colors, (t * dt) % 1.0)
+            legend(img)
+            img.save(os.path.join(frame_dir, f"{t:05d}.png"))
             if t % 100 == 0:
                 print(f"[RENDER] frame {t}/{frames}")
 

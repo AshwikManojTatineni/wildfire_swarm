@@ -37,12 +37,12 @@ class ForestTerrainCfg(SubTerrainBaseCfg):
     persistence: float = 0.3
     lacunarity: float = 2.0
     roughness_range: tuple[float, float] = (1.5, 3.0)
-    clearing_radius: float = 6.0
-    clearing_blend: float = 8.0
-    tree_density_range: tuple[float, float] = (4.0, 10.0)
+    clearing_radius: float = 3.0
+    clearing_blend: float = 6.0
+    tree_density_range: tuple[float, float] = (15.0, 25.0)
     tree_height_range: tuple[float, float] = (4.0, 7.5)
     species_mix: dict = {"birch": 40.0, "spruce": 35.0, "pine": 25.0}
-    tree_gap: float = 1.0
+    tree_gap: float = 0.6
     rock_density_range: tuple[float, float] = (1.0, 3.0)
     rock_radius_range: tuple[float, float] = (0.15, 0.4)
 

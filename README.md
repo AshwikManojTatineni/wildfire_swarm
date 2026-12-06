@@ -16,8 +16,10 @@ The cluster workflow also follows the Go2 project:
 - `install.sh`/`install.slurm` pull the container and download the robot models once.
 - `train.sh`/`train.slurm` train headless on any GPU.
 - `./train.sh video` makes a rendered video in two chained jobs. First the trained policy runs in
-  Isaac Lab 2.3.2 and forest 0 is recorded. Then Isaac Lab 3.0 (Isaac Sim 6.2) replays the recording
-  with the same robot models and renders it with an RTX camera on an L40S.
+  Isaac Lab 2.3.2 and forest 0 is recorded, with a separate fire-service process computing heat
+  flux, smoke and robot heat dose; this step also draws the live map video. Then Isaac Lab 3.0
+  (Isaac Sim 6.2) replays the recording with the same robot models and renders it with path-traced
+  RTX and Omniverse Flow flames on an L40S.
 
 ## Repository structure
 
@@ -28,8 +30,11 @@ wildfire_swarm/
 ├── scripts/skrl/
 │   ├── train.py                      # Isaac Lab's skrl trainer (+ this project's task import)
 │   └── play.py                       # rollout (trained or random), optional --record replay.npz
+├── scripts/fire_service.py           # fire service process: heat flux, costmap, smoke, robot heat dose
 ├── scripts/render/
-│   ├── render_replay.py              # Isaac Lab 3.0: rebuild forest 0 from a recording, render to mp4
+│   ├── render_replay.py              # Isaac Lab 3.0: rebuild forest 0, path-traced video with Flow flames
+│   ├── map_video.py                  # live map video: fire spread, costmap, coverage, robot nodes, A* plans
+│   ├── scene.py                      # shared helpers: split the forest mesh, ground height, fire zones
 │   └── rtx_probe.py                  # Isaac Lab 3.0: one RTX camera frame, checks rendering works
 ├── source/narrow_corridor_robot/
 │   └── narrow_corridor_robot/tasks/direct/swarm/
@@ -54,17 +59,26 @@ wildfire_swarm/
 | Observation | position, velocity, 25 thermal readings, 8 x 8 shared map, 4 x 4 coverage map, the other UAVs' positions | position, velocity, heading, 36 ranges, 8 x 8 shared map, 4 x 4 coverage map, the other ground robots' positions |
 
 - **Forest:** each environment sits on a 40 x 40 m tile built the way the LARIAD Offroad-Nav terrain
-  generator does it: Perlin fBm hills, birch, spruce and pine at 4-10 trees per 100 m² (65-160 trees per tile), and 1-3 rocks
-  per 100 m². The middle 6 m is a flat clearing. The hills use LARIAD's default noise (6 octaves,
+  generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 280-400 trees per tile, trunks at
+  least 0.6 m apart so the Jetbots can still pass), and 1-3 rocks per 100 m². The middle 3 m is a flat
+  clearing. The hills use LARIAD's default noise (6 octaves,
   persistence 0.3) and are 1.5-3 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
   meshes. The video uses LARIAD's own assets: its textured ground, autumn-park sky, birch and Douglas fir
   trees (LARIAD's spruce file has no usable geometry, so spruce trunks get a Douglas fir), rock model,
-  bushes, blueberry clusters and grass, placed with LARIAD's densities. Each model is loaded once without
-  its collision settings and repeated as an instance.
+  and an understory of bushes, blueberry clusters and grass at random spots (30 shrub spots and 20
+  grass patches per 100 m²). Each model is loaded once without its collision settings and repeated.
 - **Fire:** a 1 m grid per environment. Four zones ignite at random cells at least 9 m from the
   centre. During the episode new zones ignite at random unburned cells (2 % chance per second, up to
   8 zones). Fire spreads to neighbouring cells once per second.
+- **Fire service:** modelled on Fire as a Service (Wagner et al., IROS 2026; no code is published, so
+  this is a small re-implementation). While a replay is recorded, `scripts/fire_service.py` runs as its
+  own process and talks to the simulator over a local socket. The simulator sends it the fire grid and
+  robot positions 30 times per second and never waits for an answer; an update is skipped if the
+  service is busy. The service returns heat release (500 kW/m² of burning ground, 2.5x where a tree
+  stands), flame height (Heskestad), radiant heat flux (30 % radiant fraction, point-source falloff),
+  a 0-100 costmap (0-83 kW/m², averaged over about 60 updates, as in the paper), smoke carried by the
+  wind, and each robot's heat dose (flux integrated over time). Training still uses the GPU fire grid.
 - **Shared map:** all three UAVs' thermal readings and what the ground robots see within 3 m.
 - **Coverage map:** the tile is split into 4 x 4 sections of 10 x 10 m; a section counts as reached
   once any robot has been in it.
@@ -88,10 +102,12 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ./train.sh video      # record the trained policy, then render it on an L40S
 ```
 
-The video is written to `logs/replay/swarm.mp4`. Copy it to your laptop with:
+The rendered video is written to `logs/replay/swarm.mp4` and the live map video to `logs/replay/map.mp4`.
+Copy them to your laptop with:
 
 ```bash
 scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/swarm.mp4 .
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/map.mp4 .
 ```
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
@@ -102,8 +118,8 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
-| `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 30 min cap |
-| `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 90 min cap |
+| `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 45 min cap |
+| `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 2 h cap |
 
 **Why two Isaac Lab versions:** Isaac Sim 5.1's renderer crashes (`librtx.scenedb`) on NVIDIA drivers
 newer than the 580 series, and Torch's L40S nodes run driver 610. Isaac Sim 6.2 (Isaac Lab 3.0) renders

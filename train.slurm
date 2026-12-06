@@ -89,8 +89,10 @@ elif [ "$MODE" = "rtx3" ]; then
   $ISAACLAB -p scripts/render/rtx_probe.py --out logs/rtx_probe
 elif [ "$MODE" = "preview" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record logs/replay/replay.npz --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/render/map_video.py --replay logs/replay/replay.npz --out logs/replay/map.mp4
 elif [ "$MODE" = "record" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --record logs/replay/replay.npz --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/render/map_video.py --replay logs/replay/replay.npz --out logs/replay/map.mp4
 elif [ "$MODE" = "render" ]; then
   $ISAACLAB -p scripts/render/render_replay.py --replay logs/replay/replay.npz --out logs/replay/swarm.mp4
 else

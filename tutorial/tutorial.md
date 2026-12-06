@@ -70,7 +70,7 @@ such as `Robot models missing` means `./install.sh` has to run first.
 
 This is `./train.sh video` without a policy. The robots take random actions for 30 s in 16 forests,
 forest 0 (or `--replay_env`) is saved to `logs/replay/replay.npz`, and the L40S job renders it with
-LARIAD's assets to `logs/replay/swarm.mp4`. Use it to check the hills, trees, rocks and vegetation; the
+LARIAD's assets to `logs/replay/swarm.mp4`; the live map is drawn to `logs/replay/map.mp4`. Use it to check the hills, trees, rocks and vegetation; the
 robots will just wander. It replaces any earlier `replay.npz`.
 
 To see all 64 forest tiles that training uses at once, without a GPU, run on any machine with numpy,
@@ -105,7 +105,7 @@ Lower `--max_iterations`, or watch the reward curve first:
 tensorboard --logdir logs/skrl/ncr_swarm
 ```
 
-## 4. Rendered video (two chained jobs, about 1-1.5 h)
+## 4. Rendered video and live map video (two chained jobs, about 1.5-2.5 h)
 
 The render step needs the Isaac Lab 3.0 container. Pull it once (the 2.3.2 image is kept):
 
@@ -123,27 +123,43 @@ This submits two jobs; the second starts only if the first succeeds:
 
 1. **`record`** (any GPU, Isaac Lab 2.3.2): loads the newest checkpoint, runs 16 forests for 600 steps
    (60 s), and saves forest 0 to `logs/replay/replay.npz`: the robots' positions and joints 30 times per
-   second, the fire grid, and the forest mesh.
+   second, the fire grid, the team's shared map and coverage, and the forest mesh. During the run a
+   separate fire-service process receives the fire and robot positions and returns heat flux, a costmap,
+   smoke and each robot's heat dose; these are saved too. The job then draws `logs/replay/map.mp4`, a
+   top-down live map: true fire and burned forest, the fire the team has mapped, the heat-flux costmap,
+   drifting smoke, the 16 sections and which are reached, every robot as a node with its radio links
+   and trail, the fire zones as nodes, and an A* path from each AMR to the zone it is assigned to
+   (re-planned 5 times per second on the costmap, avoiding trunks; cost = distance x (1 + 5 x cost/100),
+   as in Fire as a Service). The UAVs head for the nearest section nobody has reached. The paths are a
+   planner drawn on top of the policy's real motion, not what drives the robots.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
-   Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that looks down
-   from above the trees at the ground robots, with a close-up of the first drone in the top-right corner. The
-   scene is dressed with LARIAD's assets: textured ground, sky, its birch and Douglas fir models at the
-   trunk positions (spruce trunks also get a Douglas fir; a cone crown if no model loads), its rock model, and bushes, blueberries
-   and grass that keep clear of the robots' paths. Burning cells show as glowing orange blocks, and the
-   frames are encoded to mp4 at the end.
+   Jetbot models, moves them through the recording, and renders a 1280 x 720 camera that looks down
+   on the canopy, with a close-up of the first drone in the top-right corner. It uses RTX path tracing
+   (16 samples per render, 5 renders accumulated per frame, OptiX denoiser), so the image is not grainy.
+   The scene is dressed with LARIAD's assets: textured ground, sky, its birch and Douglas fir models at
+   the trunk positions, its rock model, and a dense understory of bushes, blueberries and grass. Flames
+   and smoke come from Omniverse Flow: up to 24 Flow emitters sit on the hottest burning cells, sized
+   by the fire service's flame height, and orange lights light the trees around each fire zone. If the
+   Flow extension or its fire preset is missing in the container, the log says so and burning cells show
+   as glowing orange blocks instead. The robots are hidden under the canopy, so each one is drawn as a
+   pulsing signal marker with its name (yellow: UAV, cyan: AMR). The frames are encoded to mp4 at the end.
+
+   Faster, lower-quality options: `--quality realtime` (RTX real-time mode with the DL denoiser) or a
+   lower `--spp`, passed to the render step by editing the `render` line in `train.slurm`.
 
 Isaac Sim 5.1, used for training, crashes while rendering on Torch's L40S driver; 6.2 does not. To pick
 the checkpoint, pass it to the record step: `./train.sh video --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/agent_6000.pt`.
-Each run builds 64 different forest tiles (hills, 4-10 trees and 1-3 rocks per 100 m²), and the 16 recorded
+Each run builds 64 different forest tiles (hills, 15-25 trees and 1-3 rocks per 100 m²), and the 16 recorded
 environments sit on different tiles. To film another forest, pick its environment (0-15) with
 `--replay_env`; to get a new set of 64 forests, change `--seed`:
 `./train.sh video --replay_env 5 --seed 7`.
-To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=01:30:00" ./train.sh video`.
+To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=02:00:00" ./train.sh video`.
 
 To copy the video to your laptop (same login host as `ssh`):
 
 ```bash
 scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/swarm.mp4 .
+scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/map.mp4 .
 ```
 
 The `Videos:` lines at the end of `logs/train_<id>.out` give the exact path. You can also use
