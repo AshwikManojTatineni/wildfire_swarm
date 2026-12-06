@@ -61,6 +61,18 @@ It runs headless without rendering, so any Torch GPU works.
 **Pass:** the job ends `COMPLETED` with no Python traceback in `logs/train_<id>.err`. A message
 such as `Robot models missing` means `./install.sh` has to run first.
 
+## 2b. Look at the terrain before training (optional, about 30-45 min)
+
+```bash
+./train.sh preview
+./train.sh preview --replay_env 5 --seed 7       # another forest
+```
+
+This is `./train.sh video` without a policy. The robots take random actions for 30 s in 16 forests,
+forest 0 (or `--replay_env`) is saved to `logs/replay/replay.npz`, and the L40S job renders it with
+LARIAD's assets to `logs/replay/swarm.mp4`. Use it to check the hills, trees, rocks and vegetation; the
+robots will just wander. It replaces any earlier `replay.npz`.
+
 ## 3. Train (one GPU, 2 h cap)
 
 ```bash

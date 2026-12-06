@@ -4,11 +4,13 @@ mkdir -p logs
 SUBMIT=(sbatch --job-name="ncr_${USER}" --mail-user="${USER}@nyu.edu")
 read -r -a RENDER <<< "${RENDER_OPTS:---gres=gpu:l40s:1 --mem=32GB --time=01:30:00}"
 case "${1:-}" in
-  video)
+  video|preview)
+    STEP=record
+    [ "$1" = "preview" ] && STEP=preview
     shift
-    ID=$("${SUBMIT[@]}" --parsable --time=00:30:00 train.slurm record "$@")
+    ID=$("${SUBMIT[@]}" --parsable --time=00:30:00 train.slurm "$STEP" "$@")
     ID="${ID%%;*}"
-    echo "Submitted record job $ID"
+    echo "Submitted $STEP job $ID"
     "${SUBMIT[@]}" --dependency=afterok:"$ID" "${RENDER[@]}" train.slurm render
     ;;
   encode)

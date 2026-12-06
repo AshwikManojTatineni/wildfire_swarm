@@ -75,6 +75,7 @@ ssh at6287@login.torch.hpc.nyu.edu
 cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && cd wildfire_swarm
 ./install.sh render   # once: both containers + robot models to /scratch/$USER/ncr_work (CPU job)
 ./train.sh smoke      # ~10 min: random actions, checks the robots and forest load
+./train.sh preview    # see the terrain before training: random actions, rendered on an L40S
 ./train.sh            # MAPPO training (2 h cap)
 ./train.sh video      # record the trained policy, then render it on an L40S
 ```
