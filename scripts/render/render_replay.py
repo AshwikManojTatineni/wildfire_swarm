@@ -24,12 +24,11 @@ from isaaclab_physx.renderers import IsaacRtxRendererCfg
 from isaaclab_physx.renderers.isaac_rtx_renderer_cfg import IsaacRtxRendererGlobalSettingsCfg
 
 HOT = 0.1
-VIEW = np.array([-0.62, -0.62, 0.48])
+VIEW = np.array([-0.45, -0.45, 0.77])
 DRONE_VIEW = np.array([-0.5, -0.5, 0.35])
 BARK = (0.24, 0.15, 0.08)
 LEAVES = (0.10, 0.26, 0.08)
-TREES = {"birch": ("Gray_Birch.usd", 3.33, 0.020), "spruce": ("Norway_Spruce.usd", 17.71, 0.035),
-         "pine": ("Douglas_Fir.usd", 6.03, 0.028)}
+TREES = {"birch": ("Gray_Birch.usd", 0.020), "spruce": ("Norway_Spruce.usd", 0.035), "pine": ("Douglas_Fir.usd", 0.028)}
 VEGETATION = os.environ.get(
     "NCR_VEGETATION_ROOT", "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Vegetation/Trees")
 
@@ -74,7 +73,7 @@ def split_scene(verts, faces):
             xy = v[:, :2].mean(axis=0)
             r = float(np.linalg.norm(v[:, :2] - xy, axis=1).max())
             h = z1 - z0 - 0.2
-            species = min(TREES, key=lambda k: abs(r / h - TREES[k][2]))
+            species = min(TREES, key=lambda k: abs(r / h - TREES[k][1]))
             trees.append((species, xy, z0 + 0.2, h, r))
         else:
             rock_faces.append(f)
@@ -102,17 +101,33 @@ def yaw_xyzw(a):
     return (0.0, 0.0, float(np.sin(a / 2)), float(np.cos(a / 2)))
 
 
+def world_height(path):
+    from pxr import Usd, UsdGeom
+
+    prim = sim_utils.get_current_stage().GetPrimAtPath(path)
+    box = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"]).ComputeWorldBound(prim).ComputeAlignedRange()
+    return 0.0 if box.IsEmpty() else float(box.GetSize()[2])
+
+
 def add_trees(trees):
     rng = np.random.default_rng(0)
     bark = sim_utils.PreviewSurfaceCfg(diffuse_color=BARK, roughness=0.9)
+    unit = {}
     for i, (species, xy, base, h, r) in enumerate(trees):
-        name, model_height, _ = TREES[species]
+        name = TREES[species][0]
         path, yaw = f"/World/Trees/Tree_{i}", rng.uniform(0, 2 * np.pi)
         try:
-            s = h / model_height
-            tree = sim_utils.UsdFileCfg(usd_path=f"{VEGETATION}/{name}", scale=(s, s, s))
+            tree = sim_utils.UsdFileCfg(usd_path=f"{VEGETATION}/{name}")
             tree.func(path, tree, translation=(float(xy[0]), float(xy[1]), base), orientation=yaw_xyzw(yaw))
+            if species not in unit:
+                unit[species] = world_height(path)
+                print(f"[RENDER] {name}: {unit[species]:.2f} m tall as loaded")
+            if unit[species] < 1e-3:
+                raise RuntimeError("model has no geometry")
+            scale = sim_utils.get_current_stage().GetPrimAtPath(path).GetAttribute("xformOp:scale")
+            scale.Set(scale.Get() * (h / unit[species]))
         except Exception as err:
+            sim_utils.get_current_stage().RemovePrim(path)
             print(f"[RENDER] tree model {name} unavailable ({err}); drawing a simple tree")
             trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
             trunk.func(f"{path}_trunk", trunk, translation=(float(xy[0]), float(xy[1]), base + h / 2))
@@ -193,7 +208,7 @@ def main():
         verts, faces = rp["verts"], rp["faces"]
         ground, trees, rocks = split_scene(verts, faces)
         print(f"[RENDER] scene: {len(trees)} trees, {len(rocks)} rock faces, tree models from {VEGETATION}")
-        add_mesh("/World/Ground", verts, ground, diffuse_color=(0.16, 0.20, 0.09), roughness=1.0)
+        add_mesh("/World/Ground", verts, ground, diffuse_color=(0.24, 0.28, 0.13), roughness=1.0)
         if len(rocks):
             add_mesh("/World/Rocks", verts, rocks, diffuse_color=(0.33, 0.32, 0.30), roughness=0.95)
         add_trees(trees)
@@ -203,7 +218,7 @@ def main():
         heat = rp["fire"][0].reshape(-1).astype(np.float32)
         fire = add_mesh("/World/Fire", fire_points(corners, centers, fire_base, heat), fire_faces,
                         diffuse_color=(1.0, 0.25, 0.0), emissive_color=(1.0, 0.35, 0.0))
-        sky = sim_utils.DomeLightCfg(intensity=500.0, color=(0.7, 0.8, 1.0))
+        sky = sim_utils.DomeLightCfg(intensity=900.0, color=(0.7, 0.8, 1.0))
         sky.func("/World/Sky", sky)
         sun = sim_utils.DistantLightCfg(intensity=1500.0, color=(1.0, 0.93, 0.8), angle=1.0)
         sun.func("/World/Sun", sun, orientation=(0.35, 0.2, 0.0, 0.91))
@@ -228,7 +243,7 @@ def main():
         ugv_order = [list(rp["ugv_joint_names"]).index(n) for n in ugvs[0].joint_names]
         points = fire.GetPointsAttr()
         team = rp["ugv_pos"][0]
-        target, dist = team.mean(axis=0), 4.0
+        target, dist = team.mean(axis=0), 16.0
         frames = len(rp["uav_pos"])
         frame_dir = os.path.splitext(args_cli.out)[0] + "_frames"
         os.makedirs(frame_dir, exist_ok=True)
@@ -244,7 +259,7 @@ def main():
             team = rp["ugv_pos"][k]
             spread = np.linalg.norm(team[:, :2] - team[:, :2].mean(axis=0), axis=1).max()
             target = 0.93 * target + 0.07 * team.mean(axis=0)
-            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 2.5, 3.0, 30.0)
+            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 10.0, 16.0, 45.0)
             look = np.array([target[0], target[1], target[2] + 0.1])
             aim(camera, look + dist * VIEW, look, sim.device)
             drone = rp["uav_pos"][k]

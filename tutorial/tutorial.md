@@ -97,8 +97,8 @@ This submits two jobs; the second starts only if the first succeeds:
    (60 s), and saves forest 0 to `logs/replay/replay.npz`: the robots' positions and joints 30 times per
    second, the fire grid, and the forest mesh.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
-   Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that follows the
-   ground robots, with a close-up of the drone in the top-right corner. Trunks become NVIDIA birch,
+   Jetbot models, moves them through the recording, and renders a 1280 x 720 RTX camera that looks down
+   from above the trees at the ground robots, with a close-up of the drone in the top-right corner. Trunks become NVIDIA birch,
    spruce and Douglas fir models (a cone crown if a model cannot load), rocks are kept, burning
    cells show as glowing orange blocks, and the frames are encoded to mp4 at the end.
 
