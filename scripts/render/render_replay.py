@@ -28,8 +28,9 @@ VIEW = np.array([-0.45, -0.45, 0.77])
 DRONE_VIEW = np.array([-0.5, -0.5, 0.35])
 BARK = (0.24, 0.15, 0.08)
 LEAVES = (0.10, 0.26, 0.08)
-TREES = {"birch": ("Gray_Birch/Gray_Birch.usd", 0.020), "spruce": ("Norway_Spruce/Norway_Spruce.usd", 0.035),
-         "pine": ("Douglas_Fir/Douglas_Fir.usd", 0.028)}
+TREES = {"birch": (("Gray_Birch/Gray_Birch.usd",), 0.020),
+         "spruce": (("Norway_Spruce/Norway_Spruce.usd", "Yew/Yew.usd", "Douglas_Fir/Douglas_Fir.usd"), 0.035),
+         "pine": (("Douglas_Fir/Douglas_Fir.usd",), 0.028)}
 LARIAD = os.environ.get("NCR_LARIAD_ROOT", "")
 VEG_DENSITY, GRASS_DENSITY = 10.0, 10.0
 CLUSTER_CHANCE, CLUSTER_SIZE, CLUSTER_RADIUS = 0.3, (5, 15), 0.15
@@ -128,6 +129,7 @@ def set_scale(scale, sx, sy, sz):
 class Sized:
     def __init__(self):
         self.raw = {}
+        self.broken = set()
 
     def __call__(self, usd, path, scale):
         if usd not in self.raw:
@@ -135,6 +137,7 @@ class Sized:
             self.raw[usd] = world_size(path) / np.array([v[0], v[1], v[2]], dtype=float)
             print(f"[RENDER] {os.path.basename(usd)}: raw size {np.round(self.raw[usd], 3).tolist()}")
         if self.raw[usd][2] < 1e-6:
+            self.broken.add(usd)
             raise RuntimeError("model has no geometry")
         return self.raw[usd]
 
@@ -143,16 +146,22 @@ def add_trees(trees, sized):
     rng = np.random.default_rng(0)
     bark = sim_utils.PreviewSurfaceCfg(diffuse_color=BARK, roughness=0.9)
     for i, (species, xy, base, h, r) in enumerate(trees):
-        usd = f"{LARIAD}/{TREES[species][0]}"
-        path = f"/World/Trees/Tree_{i}"
-        try:
-            scale = spawn(path, usd, (xy[0], xy[1], base), rng.uniform(0, 2 * np.pi))
-            raw = sized(usd, path, scale)
-            s = h / raw[2]
-            scale.Set(type(scale.Get())(s, s, s))
-        except Exception as err:
-            sim_utils.get_current_stage().RemovePrim(path)
-            print(f"[RENDER] tree model {usd} unavailable ({err}); drawing a simple tree")
+        path, yaw = f"/World/Trees/Tree_{i}", rng.uniform(0, 2 * np.pi)
+        for usd in (f"{LARIAD}/{m}" for m in TREES[species][0]):
+            if usd in sized.broken:
+                continue
+            try:
+                scale = spawn(path, usd, (xy[0], xy[1], base), yaw)
+                raw = sized(usd, path, scale)
+                s = h / raw[2]
+                scale.Set(type(scale.Get())(s, s, s))
+                break
+            except Exception as err:
+                sim_utils.get_current_stage().RemovePrim(path)
+                sized.broken.add(usd)
+                print(f"[RENDER] tree model {usd} unavailable ({err})")
+        else:
+            print(f"[RENDER] no {species} model loads; drawing a simple tree")
             trunk = sim_utils.CylinderCfg(radius=r, height=h, axis="Z", visual_material=bark)
             trunk.func(f"{path}_trunk", trunk, translation=(float(xy[0]), float(xy[1]), base + h / 2))
             crown = sim_utils.ConeCfg(radius=1.0 + 2.0 * r, height=3.5, axis="Z",
