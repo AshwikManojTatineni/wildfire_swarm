@@ -150,7 +150,6 @@ class Library:
 
         prim = self.stage.DefinePrim(path, "Xform")
         prim.GetReferences().AddInternalReference(self.path[name])
-        prim.SetInstanceable(True)
         xform = UsdGeom.Xformable(prim)
         xform.AddTranslateOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Vec3d(*(float(x) for x in pos)))
         xform.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(float(np.cos(yaw / 2)), 0.0, 0.0,
@@ -320,16 +319,6 @@ def main():
         height = ground_lookup(verts, ground)
         if lariad:
             sim_utils.bind_visual_material("/World/Ground", ground_material("/World/GroundMaterial"))
-            lib = Library([m for models, _ in TREES.values() for m in models] + [ROCK, BUSH, BLUEBERRY, GRASS])
-            add_trees(lib, trees)
-            add_rocks(lib, verts, rocks)
-            g = verts[np.unique(ground)][:, :2]
-            path_xy = rp["ugv_pos"][::5].reshape(-1, 3)[:, :2]
-            add_vegetation(lib, height, g.min(axis=0), g.max(axis=0), trees, rocks, path_xy)
-        else:
-            lib = Library([])
-            add_trees(lib, trees)
-            add_rocks(lib, verts, rocks)
         centers = rp["fire_centers"].reshape(-1, 2)
         fire_base = height(centers)
         corners, fire_faces = fire_boxes(len(centers))
@@ -358,6 +347,17 @@ def main():
         camera = make_camera("/World/Main", args_cli.height, args_cli.width, 24.0, renderer)
         drone_cam = make_camera("/World/Drone", args_cli.height // 3, args_cli.width // 3, 24.0, renderer)
         sim.reset()
+        if lariad:
+            lib = Library([m for models, _ in TREES.values() for m in models] + [ROCK, BUSH, BLUEBERRY, GRASS])
+            add_trees(lib, trees)
+            add_rocks(lib, verts, rocks)
+            g = verts[np.unique(ground)][:, :2]
+            path_xy = rp["ugv_pos"][::5].reshape(-1, 3)[:, :2]
+            add_vegetation(lib, height, g.min(axis=0), g.max(axis=0), trees, rocks, path_xy)
+        else:
+            lib = Library([])
+            add_trees(lib, trees)
+            add_rocks(lib, verts, rocks)
 
         uav_order = [list(rp["uav_joint_names"]).index(n) for n in uav.joint_names]
         ugv_order = [list(rp["ugv_joint_names"]).index(n) for n in ugvs[0].joint_names]
