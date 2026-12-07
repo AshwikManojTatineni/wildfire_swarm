@@ -101,3 +101,14 @@ def test_ignite_picks_fresh_cells_outside_clearing():
     assert g.burning()[0, 0, 0] and g.burning()[0].sum() == 1
     hot = g.burning()[1].nonzero()[0]
     assert g.centers[hot[0], hot[1]].norm() >= 3.0
+
+
+def test_ignitions_keep_away_from_offset_start():
+    torch.manual_seed(1)
+    g = grid(num_envs=4, size_m=40.0, spread_prob=0.0)
+    start = torch.tensor([-16.0, 0.0])
+    pick = g.reset(torch.arange(4), num_ignitions=3, clearing_radius=9.0, start=tuple(start.tolist()))
+    assert pick.shape == (4, 3)
+    lit = g.centers.view(-1, 2)[pick.flatten()]
+    assert ((lit - start).norm(dim=1) >= 9.0).all()
+    assert g.burning().flatten(1).sum(1).tolist() == [3, 3, 3, 3]

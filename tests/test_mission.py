@@ -77,3 +77,28 @@ def test_teammates_lists_others_relative():
     assert m.shape == (1, 3, 4)
     assert m[0, 0].tolist() == [1.0, 0.0, 0.0, 2.0]
     assert m[0, 1].tolist() == [-1.0, 0.0, -1.0, 2.0]
+
+
+def test_spread_priority_favours_fire_front_with_fuel():
+    heat = torch.zeros(1, 5, 5)
+    heat[0, 2, 1] = heat[0, 2, 3] = 1.0
+    ever = heat > 0
+    ever[0, :, :2] = True
+    fuel = torch.ones(1, 5, 5)
+    p = mission.spread_priority(heat, ever, fuel, 0.5)
+    assert p[0, 2, 3] > p[0, 2, 1] > 0
+    assert p[0, 0, 0] == 0
+
+
+def test_zone_priority_sums_inside_radius():
+    centers = torch.tensor([[0.0, 0.0], [1.0, 0.0], [9.0, 0.0]])
+    priority = torch.tensor([[1.0, 2.0, 4.0]])
+    zones = torch.tensor([[[0.0, 0.0], [9.0, 0.0]]])
+    assert mission.zone_priority(priority, centers, zones, 1.5).tolist() == [[3.0, 4.0]]
+
+
+def test_fire_reach_weights_cells():
+    centers = torch.tensor([[0.0, 0.0], [10.0, 0.0]])
+    heat = torch.tensor([[1.0, 1.0]])
+    xy = torch.tensor([[[0.0, 0.0]]])
+    assert mission.fire_reach(heat, centers, xy, 0.5, torch.tensor([[0.0, 1.0]])).tolist() == [10.0]

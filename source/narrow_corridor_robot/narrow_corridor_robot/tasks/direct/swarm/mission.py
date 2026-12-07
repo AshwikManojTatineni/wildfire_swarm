@@ -49,10 +49,24 @@ def update_coverage(cover: torch.Tensor, xy: torch.Tensor, tile: float) -> torch
     return flat.sum(dim=1) - before
 
 
-def fire_reach(map_heat: torch.Tensor, centers: torch.Tensor, xy: torch.Tensor, thr: float) -> torch.Tensor:
-    hot = map_heat.flatten(1) > thr
+def fire_reach(map_heat: torch.Tensor, centers: torch.Tensor, xy: torch.Tensor, thr: float,
+               weight: torch.Tensor | None = None) -> torch.Tensor:
+    hot = (map_heat.flatten(1) > thr).float()
+    w = hot if weight is None else hot * weight.flatten(1)
     d = (xy.unsqueeze(2) - centers.view(1, 1, -1, 2)).norm(dim=-1).min(dim=1).values
-    return torch.where(hot, d, torch.zeros_like(d)).sum(dim=1) / hot.sum(dim=1).clamp(min=1)
+    return (w * d).sum(dim=1) / w.sum(dim=1).clamp(min=1e-6)
+
+
+def spread_priority(heat: torch.Tensor, ever: torch.Tensor, fuel: torch.Tensor, thr: float) -> torch.Tensor:
+    open_fuel = ((~ever) & (fuel > 0)).float().unsqueeze(1)
+    kernel = torch.tensor([[0.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], device=heat.device).view(1, 1, 3, 3)
+    exposed = torch.nn.functional.conv2d(open_fuel, kernel, padding=1).squeeze(1) / 4.0
+    return torch.where(heat > thr, heat * (0.25 + exposed), torch.zeros_like(heat))
+
+
+def zone_priority(priority: torch.Tensor, centers: torch.Tensor, zone_xy: torch.Tensor, radius: float) -> torch.Tensor:
+    d = (centers.view(1, 1, -1, 2) - zone_xy.unsqueeze(2)).norm(dim=-1)
+    return ((d <= radius).float() * priority.flatten(1).unsqueeze(1)).sum(dim=-1)
 
 
 def teammates(xy: torch.Tensor, scale: float) -> torch.Tensor:

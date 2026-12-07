@@ -83,3 +83,14 @@ def test_deterministic_with_numpy_seed():
     np.random.seed(7)
     b, _ = forest.forest_tile(0.3, cfg())
     assert [m.bounds.tolist() for m in a] == [m.bounds.tolist() for m in b]
+
+
+def test_clearing_moves_with_offset():
+    np.random.seed(3)
+    c = cfg(clearing_offset=(-12.0, 0.0), tree_density_range=(6.0, 8.0))
+    assert forest.clearing_center(c) == (8.0, 20.0)
+    meshes, _ = forest.forest_tile(1.0, c)
+    _, tall, _ = split(meshes)
+    xy = np.array([m.bounds.mean(axis=0)[:2] for m in tall])
+    assert (np.linalg.norm(xy - [8.0, 20.0], axis=1) > c.clearing_radius).all()
+    assert (np.linalg.norm(xy - [20.0, 20.0], axis=1) < c.clearing_radius).any()

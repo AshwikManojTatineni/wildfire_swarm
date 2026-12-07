@@ -78,11 +78,17 @@ def _free_spot(cfg, margin: float, placed: list, gap: float):
     sx, sy = cfg.size
     for _ in range(50):
         x, y = np.random.uniform(margin, sx - margin), np.random.uniform(margin, sy - margin)
-        if np.hypot(x - sx / 2, y - sy / 2) < cfg.clearing_radius + margin:
+        cx, cy = clearing_center(cfg)
+        if np.hypot(x - cx, y - cy) < cfg.clearing_radius + margin:
             continue
         if all(np.hypot(x - px, y - py) >= gap + pr for px, py, pr in placed):
             return x, y
     return None
+
+
+def clearing_center(cfg) -> tuple[float, float]:
+    ox, oy = getattr(cfg, "clearing_offset", (0.0, 0.0))
+    return cfg.size[0] / 2 + ox, cfg.size[1] / 2 + oy
 
 
 def rock_mesh(radius: float) -> trimesh.Trimesh:
@@ -97,7 +103,8 @@ def forest_tile(difficulty: float, cfg) -> tuple[list[trimesh.Trimesh], np.ndarr
     n = int(round(sx / cfg.grid_spacing)) + 1
     height = fbm_heightfield(n, cfg.octaves, cfg.persistence, cfg.lacunarity) * _lerp(cfg.roughness_range, difficulty)
     xs = np.arange(n) * cfg.grid_spacing
-    d = np.hypot(*np.meshgrid(xs - sx / 2, xs - sy / 2, indexing="ij"))
+    cx, cy = clearing_center(cfg)
+    d = np.hypot(*np.meshgrid(xs - cx, xs - cy, indexing="ij"))
     blend = np.clip((d - cfg.clearing_radius) / cfg.clearing_blend, 0.0, 1.0)
     height *= blend * blend * (3 - 2 * blend)
     meshes = [ground_mesh(height, cfg.grid_spacing)]

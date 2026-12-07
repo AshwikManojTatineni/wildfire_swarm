@@ -21,6 +21,13 @@ case "${1:-}" in
   render|rtx3)
     "${SUBMIT[@]}" "${RENDER[@]}" train.slurm "$@"
     ;;
+  ""|train)
+    [ "${1:-}" = "train" ] && shift
+    ID=$("${SUBMIT[@]}" --parsable train.slurm train "$@")
+    ID="${ID%%;*}"
+    echo "Submitted training job $ID; the policy vs classical comparison runs after it"
+    "${SUBMIT[@]}" --dependency=afterok:"$ID" train.slurm compare
+    ;;
   *)
     "${SUBMIT[@]}" train.slurm "$@"
     ;;

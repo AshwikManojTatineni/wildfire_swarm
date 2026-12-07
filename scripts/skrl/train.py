@@ -44,6 +44,10 @@ parser.add_argument(
     choices=["AMP", "PPO", "IPPO", "MAPPO"],
     help="The RL algorithm used for training the skrl agent.",
 )
+parser.add_argument("--converge_every", type=int, default=240, help="Env steps between convergence checks.")
+parser.add_argument("--converge_patience", type=int, default=6, help="Checks without improvement before stopping.")
+parser.add_argument("--converge_tol", type=float, default=0.02, help="Relative improvement that counts as progress.")
+parser.add_argument("--converge_min", type=int, default=1500, help="Train at least this many env steps.")
 parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
 )
@@ -185,11 +189,61 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print(f"[INFO] Loading model checkpoint from: {resume_path}")
         runner.agent.load(resume_path)
 
-    runner.run()
+    watch_convergence(env, log_dir)
+    try:
+        runner.run()
+    except Converged as stop:
+        print(f"[INFO] {stop}")
+        runner.agent.write_checkpoint(stop.timestep, agent_cfg["trainer"]["timesteps"])
 
     print(f"Training time: {round(time.time() - start_time, 2)} seconds")
 
     env.close()
+
+
+class Converged(Exception):
+    def __init__(self, timestep: int, message: str):
+        super().__init__(message)
+        self.timestep = timestep
+
+
+def watch_convergence(env, log_dir: str) -> None:
+    base, step = env.unwrapped, env.step
+    path = os.path.join(log_dir, "convergence.csv")
+    state = {"t": 0, "seen": 0, "best": -float("inf"), "stale": 0, "start": time.time(), "header": None}
+
+    def recent_return() -> float | None:
+        rows = [r for r in base.episode_log if r["step"] > state["t"] - args_cli.converge_every]
+        total = sum(r["episodes"] for r in rows)
+        return sum(r["return"] * r["episodes"] for r in rows) / total if total else None
+
+    def checked_step(actions):
+        out = step(actions)
+        state["t"] += 1
+        new = base.episode_log[state["seen"]:]
+        state["seen"] = len(base.episode_log)
+        if new:
+            with open(path, "a") as f:
+                if state["header"] is None:
+                    state["header"] = ["step", "wall_s", *[k for k in new[0] if k != "step"]]
+                    f.write(",".join(state["header"]) + "\n")
+                for row in new:
+                    row = {**row, "wall_s": round(time.time() - state["start"], 1)}
+                    f.write(",".join(str(row[k]) for k in state["header"]) + "\n")
+        if state["t"] % args_cli.converge_every == 0:
+            value = recent_return()
+            if value is not None:
+                if value > state["best"] + args_cli.converge_tol * abs(state["best"]):
+                    state["best"], state["stale"] = value, 0
+                else:
+                    state["stale"] += 1
+                print(f"[CONVERGENCE] step {state['t']}: mean episode return {value:.2f}, best {state['best']:.2f}, "
+                      f"{state['stale']}/{args_cli.converge_patience} checks without progress", flush=True)
+                if state["t"] >= args_cli.converge_min and state["stale"] >= args_cli.converge_patience:
+                    raise Converged(state["t"], f"Converged at step {state['t']}: return {state['best']:.2f}")
+        return out
+
+    env.step = checked_step
 
 
 if __name__ == "__main__":

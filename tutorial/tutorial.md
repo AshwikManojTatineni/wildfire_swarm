@@ -93,6 +93,9 @@ holds one eighth of the environments, spread over its eight rows.
 ```
 
 skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`.
+Training stops on its own once the mean episode return has not improved by 2 % over 6 checks
+(240 steps apart); the log shows `[CONVERGENCE]` lines and `convergence.csv` holds the curve.
+`./train.sh` also queues the comparison job (section 3b), which starts when training finishes.
 
 Checkpoints from the earlier one-UAV, four-Jetbot team do not load into the three-UAV, six-Jetbot
 team, so train again before `./train.sh video`.
@@ -104,6 +107,31 @@ Lower `--max_iterations`, or watch the reward curve first:
 # on a Torch compute or OnDemand session with the container, or after copying logs/ to your laptop
 tensorboard --logdir logs/skrl/ncr_swarm
 ```
+
+## 3b. Compare with classical navigation (one GPU, about 1-2 h)
+
+Runs after `./train.sh` on its own; to run it again by hand:
+
+```bash
+./train.sh compare                                  # newest checkpoint, 128 forests, 90 s each
+./train.sh compare --num_envs 64 --steps 600        # extra args go to scripts/eval/compare.py
+./train.sh compare --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/best_agent.pt
+```
+
+The learned policy and every classical method run in turn on the same forests and the same fire
+starts (same seed). The team starts at the west edge each time. Results go to
+`logs/compare/<date>_isaac/`:
+
+| File | Shows |
+| --- | --- |
+| `time_vs_coverage.png` | area covered, fire spots reached, cells burning and cells burned, over time |
+| `time_to_reach_all.png` | share of forests where every fire spot was reached / the fire was out by time t |
+| `summary_bars.png` | time to reach all spots, time to contain, burned cells and collisions per method |
+| `convergence.png` | the policy's training curves, with each classical method as a dashed reference line |
+| `summary.md`, `summary.csv` | the same numbers as a table |
+
+Forests where not every spot was reached count as the full 90 s. Without a checkpoint the job compares
+only the classical methods.
 
 ## 4. Rendered video and live map video (two chained jobs, about 1.5-2.5 h)
 
@@ -180,4 +208,5 @@ file and choose **Download…**.
 | `CANCELLED` with low GPU use | Torch cancels jobs that leave the GPU idle; increase `--num_envs` |
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
+| Rendered video turns grey part way through | Flow smoke building up over the scene; the render now scales smoke to 10 % (`--smoke 0.1` in `render_replay.py`, use `0` to turn it off) |
 | No `swarm.mp4` after `render` | the frames are in `logs/replay/swarm_frames/`; run `./train.sh encode` |

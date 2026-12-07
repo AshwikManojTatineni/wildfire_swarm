@@ -14,6 +14,7 @@ parser.add_argument("--quality", choices=["path", "realtime"], default="path",
 parser.add_argument("--spp", type=int, default=16, help="Path-tracing samples per pixel per render call.")
 parser.add_argument("--flame_slots", type=int, default=24, help="Most Flow flame emitters shown at once.")
 parser.add_argument("--no_flow", action="store_true", default=False, help="Skip Omniverse Flow flames.")
+parser.add_argument("--smoke", type=float, default=0.1, help="Scale on the Flow preset's smoke (0 = flames only).")
 add_launcher_args(parser)
 args_cli = parser.parse_args()
 args_cli.enable_cameras = True
@@ -164,11 +165,11 @@ def free_spots(rng, n, lo, hi, blocked, gap):
     return pts
 
 
-def add_vegetation(lib, height, lo, hi, trees, rocks, path_xy):
+def add_vegetation(lib, height, lo, hi, trees, rocks, path_xy, start_xy):
     rng = np.random.default_rng(2)
     area = float(np.prod(hi - lo))
     blocked = np.array([[t[1][0], t[1][1], t[4]] for t in trees] + [[r[1][0], r[1][1], r[3]] for r in rocks]
-                       + [[p[0], p[1], 0.3] for p in path_xy] + [[0.0, 0.0, CLEARING]]).reshape(-1, 3)
+                       + [[p[0], p[1], 0.3] for p in path_xy] + [[start_xy[0], start_xy[1], CLEARING]]).reshape(-1, 3)
 
     def put(path, name, xy, dz=0.0, patch=1.0):
         if name not in lib.size:
@@ -317,8 +318,11 @@ class Flames:
                 value = attr.Get()
                 if scale != 1.0 and value is not None and attr.GetName().split(":")[-1] in FLOW_LENGTHS:
                     attr.Set(value * scale)
-                if attr.GetName().split(":")[-1] == "densityCellSize":
+                leaf = attr.GetName().split(":")[-1]
+                if leaf == "densityCellSize":
                     attr.Set(0.08)
+                if leaf in ("smokePerBurn", "smoke") and value is not None:
+                    attr.Set(value * args_cli.smoke)
         template = next(p for p in prims if "emitter" in p.GetTypeName().lower())
         self.emitters, self.xforms = [], []
         for i in range(slots):
@@ -481,7 +485,8 @@ def main():
             add_rocks(lib, verts, rocks)
             g = verts[np.unique(ground)][:, :2]
             path_xy = rp["ugv_pos"][::5].reshape(-1, 3)[:, :2]
-            add_vegetation(lib, height, g.min(axis=0), g.max(axis=0), trees, rocks, path_xy)
+            start_xy = rp["ugv_pos"][0, :, :2].mean(0)
+            add_vegetation(lib, height, g.min(axis=0), g.max(axis=0), trees, rocks, path_xy, start_xy)
         else:
             lib = Library([])
             add_trees(lib, trees)

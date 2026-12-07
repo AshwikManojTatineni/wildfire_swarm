@@ -24,6 +24,7 @@ UAV_NAMES = [f"uav_{i}" for i in range(NUM_UAV)]
 UGV_NAMES = [f"ugv_{i}" for i in range(NUM_UGV)]
 MAP_POOL = 8
 SECTIONS = 4
+START_XY = (-16.0, 0.0)
 LIDAR_RAYS = 36
 THERMAL_RAYS = 25
 ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
@@ -37,7 +38,8 @@ class ForestTerrainCfg(SubTerrainBaseCfg):
     persistence: float = 0.3
     lacunarity: float = 2.0
     roughness_range: tuple[float, float] = (1.5, 3.0)
-    clearing_radius: float = 3.0
+    clearing_radius: float = 3.5
+    clearing_offset: tuple[float, float] = START_XY
     clearing_blend: float = 6.0
     tree_density_range: tuple[float, float] = (15.0, 25.0)
     tree_height_range: tuple[float, float] = (4.0, 7.5)
@@ -59,7 +61,7 @@ JETBOT_CFG = ArticulationCfg(
 def _ugv_cfg(i: int) -> ArticulationCfg:
     return JETBOT_CFG.replace(
         prim_path=f"/World/envs/env_.*/UGV_{i}",
-        init_state=ArticulationCfg.InitialStateCfg(pos=(0.5 * (i - 2.5), 0.0, 0.05)),
+        init_state=ArticulationCfg.InitialStateCfg(pos=(START_XY[0], START_XY[1] + 0.5 * (i - 2.5), 0.05)),
     )
 
 
@@ -67,7 +69,7 @@ def _uav_cfg(i: int) -> ArticulationCfg:
     return CRAZYFLIE_CFG.replace(
         prim_path=f"/World/envs/env_.*/UAV_{i}",
         spawn=CRAZYFLIE_CFG.spawn.replace(usd_path=f"{ROBOTS}/Bitcraze/Crazyflie/cf2x.usd"),
-        init_state=CRAZYFLIE_CFG.init_state.replace(pos=(1.0 * (i - 1), 0.0, 10.0 + i)),
+        init_state=CRAZYFLIE_CFG.init_state.replace(pos=(START_XY[0], START_XY[1] + 1.5 * (i - 1), 10.0 + i)),
     )
 
 
@@ -103,8 +105,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     possible_agents = [*UAV_NAMES, *UGV_NAMES]
     action_spaces = {n: 2 for n in possible_agents}
     observation_spaces = {
-        **{n: 6 + THERMAL_RAYS + MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) for n in UAV_NAMES},
-        **{n: 6 + LIDAR_RAYS + MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) for n in UGV_NAMES},
+        **{n: 6 + THERMAL_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) for n in UAV_NAMES},
+        **{n: 6 + LIDAR_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) for n in UGV_NAMES},
     }
     state_space = -1
 
@@ -167,6 +169,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     ignition_min_radius = 9.0
     new_zone_prob = 0.02
     max_zones = 8
+    reach_radius = 4.0
+    priority_radius = 5.0
     suppress_radius = 3.0
     suppress_rate = 0.5
     dwell_speed = 0.15
@@ -181,6 +185,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     rew_burn = -0.05
     rew_time = -0.01
     rew_fire_out = 20.0
+    rew_reach = 10.0
     rew_out_of_bounds = -10.0
 
     show_fire: bool = False

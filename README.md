@@ -30,6 +30,10 @@ wildfire_swarm/
 ├── scripts/skrl/
 │   ├── train.py                      # Isaac Lab's skrl trainer (+ this project's task import)
 │   └── play.py                       # rollout (trained or random), optional --record replay.npz
+├── scripts/eval/
+│   ├── compare.py                    # learned policy vs classical navigation, same forests and fires
+│   ├── plots.py                      # graphs: time vs coverage, spots reached, time to reach all, convergence
+│   └── kinematic_sim.py              # small 2D stand-in for the simulator, for local checks only
 ├── scripts/fire_service.py           # fire service process: heat flux, costmap, smoke, robot heat dose
 ├── scripts/render/
 │   ├── render_replay.py              # Isaac Lab 3.0: rebuild forest 0, path-traced video with Flow flames
@@ -42,7 +46,8 @@ wildfire_swarm/
 │       ├── swarm_env.py              # multi-agent env: control, sensing, fire, rewards, resets
 │       ├── forest.py                 # LARIAD-style forest tile (hilly ground, trees, rocks)
 │       ├── fire.py                   # fire spread / suppression grid, one per env, on the GPU
-│       ├── mission.py                # LiDAR ranges, thermal readings, shared map
+│       ├── mission.py                # LiDAR ranges, thermal readings, shared map, fire priority
+│       ├── classical.py              # classical multi-robot navigation baselines (no learning)
 │       └── agents/                   # skrl MAPPO / IPPO configs
 ├── tests/                            # local unit tests (no simulator needed)
 └── tutorial/tutorial.md              # step-by-step Torch walkthrough
@@ -61,7 +66,7 @@ wildfire_swarm/
 - **Forest:** each environment sits on a 40 x 40 m tile built the way the LARIAD Offroad-Nav terrain
   generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 280-400 trees per tile, trunks at
   least 0.6 m apart so the Jetbots can still pass), and 1-3 rocks per 100 m². The middle 3 m is a flat
-  clearing. The hills use LARIAD's default noise (6 octaves,
+  clearing at the west edge of the tile (16 m left of centre), where the team starts. The hills use LARIAD's default noise (6 octaves,
   persistence 0.3) and are 1.5-3 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
   meshes. The video uses LARIAD's own assets: its textured ground, autumn-park sky, birch and Douglas fir
@@ -69,7 +74,7 @@ wildfire_swarm/
   and an understory of bushes, blueberry clusters and grass at random spots (30 shrub spots and 20
   grass patches per 100 m²). Each model is loaded once without its collision settings and repeated.
 - **Fire:** a 1 m grid per environment. Four zones ignite at random cells at least 9 m from the
-  centre. During the episode new zones ignite at random unburned cells (2 % chance per second, up to
+  start clearing, so the team has to cross the forest to reach them. During the episode new zones ignite at random unburned cells (2 % chance per second, up to
   8 zones). Fire spreads to neighbouring cells once per second.
 - **Fire service:** modelled on Fire as a Service (Wagner et al., IROS 2026; no code is published, so
   this is a small re-implementation). While a replay is recorded, `scripts/fire_service.py` runs as its
@@ -80,14 +85,45 @@ wildfire_swarm/
   a 0-100 costmap (0-83 kW/m², averaged over about 60 updates, as in the paper), smoke carried by the
   wind, and each robot's heat dose (flux integrated over time). Training still uses the GPU fire grid.
 - **Shared map:** all three UAVs' thermal readings and what the ground robots see within 3 m.
+- **Fire priority:** each burning cell the team has mapped gets a priority of its heat x (0.25 + the
+  share of its four neighbours that are unburned forest with fuel). Cells on the edge of the fire, where
+  it will spread next, rank highest. The 8 x 8 priority map is part of every robot's observation.
+- **Reaching fire spots:** a fire zone counts as reached when a ground robot is within 4 m of it. The
+  episode records when each zone ignited and when it was first reached, the time until every zone was
+  reached, and the time until the fire was out.
 - **Coverage map:** the tile is split into 4 x 4 sections of 10 x 10 m; a section counts as reached
   once any robot has been in it.
 - **Suppression:** a ground robot moving slower than 0.15 m/s reduces fire within 3 m by 0.5
   intensity per second.
 - **Team reward:** fire suppressed, new hotspots found, distance from each known hotspot to its
-  nearest robot, +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
+  nearest robot (weighted by priority), +10 for each fire zone reached (scaled from 0.5x to 1x by how
+  high its priority ranks), +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
   -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
 - **Episode end:** the fire is out, or a robot leaves its tile or flips, or 90 s pass.
+- **Training stops when it converges:** every 240 steps `train.py` compares the mean episode return
+  with the best so far. After 6 checks in a row without a 2 % gain (and at least 1500 steps), it saves
+  a checkpoint and stops (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Each
+  finished batch of episodes is written to `convergence.csv` in the run folder (return, spots reached,
+  time to reach all, burned cells, ...).
+- **Classical baselines:** `classical.py` drives the same robots without learning. All methods share
+  one task allocation: targets are the peaks of the priority map, and each ground robot is assigned
+  one, greedily by priority / (distance + 2), spreading robots over the targets. The UAVs sweep the
+  sections nobody has reached. The methods differ in how the ground robots move to their target:
+
+  | Method | Family |
+  | --- | --- |
+  | Artificial potential field | APF (attraction to goal, repulsion from trunks and teammates) |
+  | Harmonic potential field | Laplace field on the occupancy grid, no local minima |
+  | Dijkstra wavefront + pure pursuit | grid search (A*/Dijkstra) |
+  | Dijkstra + reciprocal velocity obstacles | VO / RVO collision avoidance between robots |
+  | Dijkstra + dynamic window approach | DWA, sampled speed / turn-rate rollouts |
+  | Probabilistic roadmap | PRM, 400 random nodes, shortest route on the roadmap |
+  | Reynolds boids + goal seeking | separation, alignment, cohesion |
+  | Laplacian consensus leader-follower | consensus on formation offsets around the lead robot |
+
+  Not included: CBS/PBS (need a discrete-time grid world), RRT* (PRM covers sampling planners), ORCA
+  (RVO covers it), TEB and MPC/CBF (need an optimiser per robot each step), PSO/ACO/GWO (search methods
+  for allocation, not navigation).
 - **Rates:** physics runs at 240 Hz, policy decisions at 10 Hz, and the sensors update at 10 Hz.
 
 ## Quick start on Torch
@@ -98,11 +134,11 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ./install.sh render   # once: both containers + robot models to /scratch/$USER/ncr_work (CPU job)
 ./train.sh smoke      # ~10 min: random actions, checks the robots and forest load
 ./train.sh preview    # see the terrain before training: random actions, rendered on an L40S
-./train.sh            # MAPPO training (2 h cap)
+./train.sh            # MAPPO training (stops when it converges), then the policy vs classical comparison
 ./train.sh video      # record the trained policy, then render it on an L40S
 ```
 
-The rendered video is written to `logs/replay/swarm.mp4` and the live map video to `logs/replay/map.mp4`.
+The comparison graphs are written to `logs/compare/<date>_isaac/`. The rendered video is written to `logs/replay/swarm.mp4` and the live map video to `logs/replay/map.mp4`.
 Copy them to your laptop with:
 
 ```bash
@@ -118,6 +154,7 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
+| `train.sh compare` (also runs after `train.sh`) | 1 GPU (any type), 10 cores, 20 GB RAM, 2 h cap |
 | `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 45 min cap |
 | `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 2 h cap |
 
@@ -132,5 +169,6 @@ Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight
 ## Local tests
 
 ```bash
-python -m pytest -q      # forest, fire and sensing/map code; needs numpy, torch, trimesh
+python -m pytest -q      # forest, fire, sensing/map and classical planners; needs numpy, torch, trimesh
+python scripts/eval/compare.py --backend kinematic --num_envs 16   # classical methods on a 2D stand-in
 ```

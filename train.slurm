@@ -93,6 +93,10 @@ elif [ "$MODE" = "preview" ]; then
 elif [ "$MODE" = "record" ]; then
   $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --record logs/replay/replay.npz --headless $TRAIN_ARGS
   $ISAACLAB -p scripts/render/map_video.py --replay logs/replay/replay.npz --out logs/replay/map.mp4
+elif [ "$MODE" = "compare" ]; then
+  $ISAACLAB -p -c "import matplotlib" 2>/dev/null || {
+    $ISAACLAB -p -m pip install --target /tmp/pylib matplotlib && export PYTHONPATH="$PYTHONPATH:/tmp/pylib"; }
+  $ISAACLAB -p scripts/eval/compare.py --task "$TASK" --headless $TRAIN_ARGS
 elif [ "$MODE" = "render" ]; then
   $ISAACLAB -p scripts/render/render_replay.py --replay logs/replay/replay.npz --out logs/replay/swarm.mp4
 else
@@ -104,5 +108,6 @@ rm -rf "${CACHE_ROOT}"
 if [ "$MODE" = "render" ] && [ -d "${PROJECT_DIR}/logs/replay/swarm_frames" ]; then
   cd "${PROJECT_DIR}" && bash scripts/render/encode.sh
 fi
+[ "$MODE" = "compare" ] && { echo "Graphs:"; ls -d "${PROJECT_DIR}"/logs/compare/*/ 2>/dev/null | tail -1; }
 echo "Videos:"
 find "${PROJECT_DIR}/logs" -name "*.mp4" -mmin -180 -print 2>/dev/null || true

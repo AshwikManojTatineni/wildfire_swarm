@@ -52,17 +52,18 @@ class FireGrid:
         e = torch.arange(xy.shape[0], device=xy.device).unsqueeze(1).expand(-1, xy.shape[1])
         return torch.where(valid, self.intensity[e, idx[..., 0], idx[..., 1]], torch.zeros((), device=xy.device))
 
-    def reset(self, env_ids: torch.Tensor, num_ignitions: int, clearing_radius: float) -> None:
+    def reset(self, env_ids: torch.Tensor, num_ignitions: int, clearing_radius: float, start=(0.0, 0.0)):
         self.intensity[env_ids] = 0.0
         self.fuel[env_ids] = 1.0
         self.heat[env_ids] = 0.0
         self.ever[env_ids] = False
-        self.ignite(env_ids, num_ignitions, clearing_radius)
+        return self.ignite(env_ids, num_ignitions, clearing_radius, start)
 
-    def ignite(self, env_ids: torch.Tensor, count: int, clearing_radius: float) -> None:
+    def ignite(self, env_ids: torch.Tensor, count: int, clearing_radius: float, start=(0.0, 0.0)):
         if count <= 0 or len(env_ids) == 0:
-            return
-        far = self.centers.norm(dim=-1).flatten() >= clearing_radius
+            return torch.zeros(len(env_ids), max(count, 0), dtype=torch.long, device=self.device)
+        origin = torch.tensor(start, device=self.device, dtype=torch.float32)
+        far = (self.centers - origin).norm(dim=-1).flatten() >= clearing_radius
         fresh = (~self.ever[env_ids]).flatten(1) & (self.fuel[env_ids] > 0).flatten(1)
         score = torch.rand(len(env_ids), self.n * self.n, device=self.device)
         score[:, ~far] = -1.0
@@ -72,6 +73,7 @@ class FireGrid:
         ix, iy = pick // self.n, pick % self.n
         self.intensity[e, ix, iy] = self.ignition_intensity
         self.ever[e, ix, iy] = True
+        return pick
 
     def _spread(self) -> None:
         lit = self.burning().float().unsqueeze(1)

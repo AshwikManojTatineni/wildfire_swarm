@@ -25,12 +25,15 @@ def load_forest():
 
 def terrain_cfg():
     tree = ast.parse((SWARM / "swarm_env_cfg.py").read_text(encoding="utf-8"))
-    consts = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body
-              if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "TILE"}
+    consts = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+              and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("TILE", "START_XY")}
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ForestTerrainCfg")
     values = {}
     for node in cls.body:
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            if isinstance(node.value, ast.Name) and node.value.id in consts:
+                values[node.target.id] = consts[node.value.id]
+                continue
             try:
                 values[node.target.id] = ast.literal_eval(node.value)
             except ValueError:
@@ -78,7 +81,8 @@ def draw(ax, forest, cfg, index, difficulty, meshes):
         ax.add_patch(plt.Circle((x, y), 0.25 * h, color=COLORS[species], ec="k", lw=0.3, alpha=0.9))
     for x, y, r in rocks:
         ax.add_patch(plt.Circle((x, y), max(r, 0.3), color="#8a8a8a", ec="k", lw=0.3))
-    ax.add_patch(plt.Circle((sx / 2, sy / 2), cfg.clearing_radius, fill=False, ls="--", lw=0.6, color="w"))
+    ox, oy = getattr(cfg, "clearing_offset", (0.0, 0.0))
+    ax.add_patch(plt.Circle((sx / 2 + ox, sy / 2 + oy), cfg.clearing_radius, fill=False, ls="--", lw=0.6, color="w"))
     relief = height.max() - height.min()
     ax.set_title(f"tile {index}  d={difficulty:.2f}\n{relief:.1f} m hills, {len(trees)} trees, {len(rocks)} rocks",
                  fontsize=7)
