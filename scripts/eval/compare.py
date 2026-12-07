@@ -14,12 +14,14 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "render")]
 parser = argparse.ArgumentParser(description="Compare the learned policy with classical multi-robot navigation.")
 parser.add_argument("--backend", choices=["isaac", "kinematic"], default="isaac")
 parser.add_argument("--methods", nargs="*", default=None, help="Subset of methods (default: policy + all classical).")
-parser.add_argument("--num_envs", type=int, default=128)
+parser.add_argument("--num_envs", type=int, default=512)
 parser.add_argument("--steps", type=int, default=900, help="Steps per method (10 per simulated second).")
 parser.add_argument("--seed", type=int, default=7)
 parser.add_argument("--checkpoint", type=str, default=None)
 parser.add_argument("--results", type=str, default=None, help="Results folder (default: logs/results/<date>).")
 parser.add_argument("--no_videos", action="store_true", help="Skip the per-method map videos.")
+parser.add_argument("--no_post", action="store_true", help="Only run the methods; graphs and videos come later.")
+parser.add_argument("--post_only", action="store_true", help="Graphs and videos from a finished run, no simulator.")
 parser.add_argument("--task", type=str, default="Isaac-NCR-Swarm-Direct-v0")
 parser.add_argument("--algorithm", type=str, default="MAPPO", choices=["IPPO", "MAPPO"])
 CURVES = ("coverage", "zones", "zones_reached", "all_reached", "burning", "burned", "fire_out", "collisions")
@@ -27,7 +29,7 @@ FINALS = (*CURVES, "time_all_reached", "reach_latency", "time_fire_out")
 
 if __name__ == "__main__":
     args_cli, rest = parser.parse_known_args()
-    if args_cli.backend == "isaac":
+    if args_cli.backend == "isaac" and not args_cli.post_only:
         from isaaclab.app import AppLauncher
 
         launcher_parser = argparse.ArgumentParser()
@@ -57,8 +59,9 @@ class Recorder:
             self.done |= new
         for k in self.frozen:
             self.frozen[k] = torch.where(self.done, self.frozen[k], metrics[k])
-        for k in CURVES:
-            self.curves[k].append(self.frozen[k].float().cpu().numpy())
+        row = torch.stack([self.frozen[k].float() for k in CURVES]).cpu().numpy()
+        for k, v in zip(CURVES, row):
+            self.curves[k].append(v)
 
     def result(self):
         out = {f"curve/{k}": np.stack(v) for k, v in self.curves.items()}
@@ -239,8 +242,24 @@ def collect_convergence(out, rows):
     plots.convergence(rows, out, path)
 
 
+def post(root, no_videos=False):
+    out, videos = root / "comparison", root / "methods"
+    meta = json.loads((out / "meta.json").read_text())
+    import plots
+
+    rows = plots.make(out)
+    collect_convergence(root / "convergence", rows)
+    if not no_videos:
+        import method_videos
+
+        method_videos.make(videos, meta["methods"], meta["labels"])
+    print(f"[COMPARE] results -> {root}")
+
+
 def main():
     args = args_cli
+    if args.post_only:
+        return post(Path(args.results), args.no_videos)
     backend = KinematicBackend(args) if args.backend == "kinematic" else IsaacBackend(args)
     methods = args.methods or backend.methods()
     root = Path(args.results or f"logs/results/{time.strftime('%Y-%m-%d_%H-%M-%S')}_{args.backend}")
@@ -272,18 +291,13 @@ def main():
             "num_envs": args.num_envs, "seed": args.seed, "backend": backend.label, "wall_s": timing,
             "checkpoint": getattr(backend, "checkpoint", None)}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
-    import plots
-
-    rows = plots.make(out)
-    collect_convergence(conv, rows)
-    if not args.no_videos:
-        import method_videos
-
-        method_videos.make(videos, done, meta["labels"])
-    print(f"[COMPARE] results -> {root}")
+    if args.no_post:
+        print(f"[COMPARE] runs saved to {root}; graphs and videos come from the CPU job")
+        return
+    post(root, args.no_videos)
 
 
 if __name__ == "__main__":
     main()
-    if args_cli.backend == "isaac":
+    if args_cli.backend == "isaac" and not args_cli.post_only:
         simulation_app.close()

@@ -12,14 +12,14 @@ case "${1:-}" in
     mkdir -p "$RUN"
     ID=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable --time=00:45:00 train.slurm "$STEP" "$@")
     ID="${ID%%;*}"
-    echo "Submitted $STEP job $ID; videos land in $RUN"
-    "${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --dependency=afterok:"$ID" "${RENDER[@]}" train.slurm render
+    R=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable --dependency=afterok:"$ID" "${RENDER[@]}" \
+      train.slurm render)
+    P=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable --dependency=afterany:"${R%%;*}" post.slurm)
+    echo "Submitted $STEP $ID -> render ${R%%;*} -> videos (CPU) ${P%%;*}; results in $RUN"
     ;;
-  encode)
-    sbatch --job-name="ncr_${USER}" --mail-user="${USER}@nyu.edu" --mail-type=END,FAIL \
-      --account=torch_pr_742_tandon_advanced --cpus-per-task=4 --mem=8GB --time=00:15:00 \
-      --output=logs/encode_%j.out --error=logs/encode_%j.err \
-      --wrap "bash scripts/render/encode.sh ${2:+$2/swarm_frames $2/swarm.mp4}"
+  post|encode)
+    [ -n "${2:-}" ] || { echo "Usage: ./train.sh post logs/results/<date>" >&2; exit 1; }
+    "${SUBMIT[@]}" --export="ALL,RESULTS=$2" post.slurm
     ;;
   render|rtx3)
     "${SUBMIT[@]}" "${RENDER[@]}" train.slurm "$@"
@@ -30,11 +30,12 @@ case "${1:-}" in
     mkdir -p "$RUN"
     EXPORT=(--export="ALL,RESULTS=$RUN")
     T=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable train.slurm train "$@")
-    E=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --time=03:00:00 --dependency=afterany:"${T%%;*}" \
+    E=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --time=02:00:00 --dependency=afterany:"${T%%;*}" \
       train.slurm evaluate)
     R=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable "${RENDER[@]}" --dependency=afterok:"${E%%;*}" \
       train.slurm render)
-    echo "Submitted train ${T%%;*} -> evaluate ${E%%;*} -> render ${R%%;*}"
+    P=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --dependency=afterany:"${R%%;*}" post.slurm)
+    echo "Submitted train ${T%%;*} -> evaluate ${E%%;*} -> render ${R%%;*} -> graphs and videos (CPU) ${P%%;*}"
     echo "Everything lands in $RUN"
     ;;
   train)

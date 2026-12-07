@@ -53,6 +53,10 @@ export APPTAINER_TMPDIR="${NODE_TMP}"
 export APPTAINER_CACHEDIR="${NODE_TMP}/apptainer-cache"
 
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 60 \
+  > "${SLURM_SUBMIT_DIR}/logs/gpu_${SLURM_JOB_ID}.csv" 2>/dev/null &
+GPU_LOG=$!
+trap 'kill $GPU_LOG 2>/dev/null || true' EXIT
 if { [ "$MODE" = "render" ] || [ "$MODE" = "rtx3" ]; } && nvidia-smi --query-gpu=name --format=csv,noheader | grep -qE "A100|H100|H200|B200"; then
   echo "$MODE renders with RTX and needs an RT-core GPU (L4, L40S, RTX 6000); this node has none." >&2
   exit 1
@@ -91,19 +95,16 @@ if [ "$MODE" = "smoke" ]; then
 elif [ "$MODE" = "rtx3" ]; then
   $ISAACLAB -p scripts/render/rtx_probe.py --out logs/rtx_probe
 elif [ "$MODE" = "preview" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record "$RESULTS/replay.npz"     --headless $TRAIN_ARGS
-  $ISAACLAB -p scripts/render/map_video.py --replay "$RESULTS/replay.npz" --out "$RESULTS/map.mp4" --title "Random actions"
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record "$RESULTS/replay.npz" \
+    --headless $TRAIN_ARGS
 elif [ "$MODE" = "record" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900     --record "$RESULTS/replay.npz" --headless $TRAIN_ARGS
-  $ISAACLAB -p scripts/render/map_video.py --replay "$RESULTS/replay.npz" --out "$RESULTS/map.mp4"
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
+    --record "$RESULTS/replay.npz" --headless $TRAIN_ARGS
 elif [ "$MODE" = "compare" ] || [ "$MODE" = "evaluate" ]; then
-  $ISAACLAB -p -c "import matplotlib, moviepy" 2>/dev/null || {
-    $ISAACLAB -p -m pip install --target /tmp/pylib matplotlib moviepy && export PYTHONPATH="$PYTHONPATH:/tmp/pylib"; }
-  $ISAACLAB -p scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" $TRAIN_ARGS
+  $ISAACLAB -p scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" --no_post $TRAIN_ARGS
   if [ "$MODE" = "evaluate" ]; then
     $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
       --record "$RESULTS/replay.npz" --headless
-    $ISAACLAB -p scripts/render/map_video.py --replay "$RESULTS/replay.npz" --out "$RESULTS/map.mp4"
   fi
 elif [ "$MODE" = "render" ]; then
   REPLAY="$RESULTS/replay.npz"
@@ -115,10 +116,7 @@ fi
 '
 
 rm -rf "${CACHE_ROOT}"
-if [ "$MODE" = "render" ] && [ -d "${PROJECT_DIR}/${RESULTS}/swarm_frames" ]; then
-  cd "${PROJECT_DIR}" && bash scripts/render/encode.sh "${RESULTS}/swarm_frames" "${RESULTS}/swarm.mp4" \
-    && rm -rf "${RESULTS}/swarm_frames"
-fi
-echo "Results in ${PROJECT_DIR}/${RESULTS}:"
-find "${PROJECT_DIR}/${RESULTS}" -maxdepth 2 \( -name "*.mp4" -o -name "*.png" -o -name "*.md" -o -name "*.csv" \) \
-  -print 2>/dev/null | sort || true
+kill $GPU_LOG 2>/dev/null || true
+awk -F', ' 'NR > 1 { gsub(/ %/, "", $2); s += $2; n++ } END { if (n) printf "Mean GPU use %.0f %% over %d min\n", s / n, n }' \
+  "${SLURM_SUBMIT_DIR}/logs/gpu_${SLURM_JOB_ID}.csv" || true
+echo "Saved to ${PROJECT_DIR}/${RESULTS}; graphs and videos come from the CPU job (post.slurm)."

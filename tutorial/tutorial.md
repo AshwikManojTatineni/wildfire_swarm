@@ -117,8 +117,9 @@ tensorboard --logdir logs/skrl/ncr_swarm
 Runs after training as part of `./train.sh` (the `evaluate` job); to run it again by hand:
 
 ```bash
-./train.sh evaluate                                 # comparison, then a 90 s policy recording and map.mp4
-./train.sh compare                                  # newest checkpoint, 128 forests, 90 s each
+./train.sh evaluate                                 # comparison and a 90 s policy recording (GPU)
+./train.sh post logs/results/job_<id>               # its graphs and videos (CPU job)
+./train.sh compare                                  # newest checkpoint, 512 forests, 90 s each
 ./train.sh compare --num_envs 64 --steps 600        # extra args go to scripts/eval/compare.py
 ./train.sh compare --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/best_agent.pt
 ```
@@ -167,7 +168,7 @@ This submits two jobs; the second starts only if the first succeeds:
    (90 s), and saves forest 0 to `logs/results/<date>_record/replay.npz`: the robots' positions and joints 30 times per
    second, the fire grid, the team's shared map and coverage, and the forest mesh. During the run a
    separate fire-service process receives the fire and robot positions and returns heat flux, a costmap,
-   smoke and each robot's heat dose; these are saved too. The job then draws `map.mp4`, a
+   smoke and each robot's heat dose; these are saved too. The CPU job (`post.slurm`) then draws `map.mp4`, a
    top-down live map: true fire and burned forest, the fire the team has mapped, the heat-flux costmap,
    drifting smoke, the trees the team's LiDARs have mapped (white dots), the 16 sections and which are
    reached, every robot as a node with the radio links that were up at that moment and its trail, the fire zones as nodes, and an A* path from each AMR to the zone it is assigned to
@@ -220,7 +221,8 @@ file and choose **Download…**.
 | Job state and exit reason | `sacct -j <id> --format=JobID,State,ExitCode,Elapsed,MaxRSS,ReqTRES` |
 | `Invalid account` | the project allocation is not active yet; check [projects.hpc.nyu.edu](https://projects.hpc.nyu.edu) |
 | `No such file ... isaac-lab_2.3.2.sif` | run `./install.sh` first (or again, if scratch was purged) |
-| `CANCELLED` with low GPU use | Torch cancels jobs that leave the GPU idle; increase `--num_envs` |
+| `CANCELLED` with low GPU use, or an HPC warning email | Torch cancels GPU jobs under 50 % use; check `logs/gpu_<id>.csv`. Keep CPU work (plots, videos, encoding) in `post.slurm`, and raise `--num_envs` |
+| Graphs or videos missing after a run | run the CPU job again: `./train.sh post logs/results/<date>` |
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
 | Rendered video turns grey part way through | Flow smoke building up over the scene; the render now scales smoke to 10 % (`--smoke 0.1` in `render_replay.py`, use `0` to turn it off) |

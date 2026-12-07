@@ -150,7 +150,8 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ```
 
 `./train.sh` submits training, then the evaluation (runs even if training hits its time cap, using the
-newest checkpoint), then the L40S render. Everything lands in one folder:
+newest checkpoint), then the L40S render, then a CPU job that draws the graphs and videos. Everything
+lands in one folder:
 
 ```
 logs/results/<date>/
@@ -183,9 +184,15 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
 | `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
-| `train.sh compare` (also runs after `train.sh`) | 1 GPU (any type), 10 cores, 20 GB RAM, 2 h cap |
+| `train.sh compare` / `evaluate` (runs after training) | 1 GPU (any type), 10 cores, 20 GB RAM, 2 h cap; simulation only |
 | `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 45 min cap |
 | `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 2 h cap |
+| `post.slurm` (graphs, map videos, mp4 encoding) | CPU only: 10 cores, 32 GB RAM, 1.5 h cap |
+
+**GPU jobs only simulate or render.** Torch cancels GPU jobs whose average use stays under 50 % for
+2 h. Drawing graphs, map videos and encoding mp4s uses only the CPU, so that work runs in its own CPU
+job (`post.slurm`) after the GPU jobs. Every GPU job logs its use each minute to
+`logs/gpu_<id>.csv` and prints the mean at the end; check it after a new kind of job.
 
 **Why two Isaac Lab versions:** Isaac Sim 5.1's renderer crashes (`librtx.scenedb`) on NVIDIA drivers
 newer than the 580 series, and Torch's L40S nodes run driver 610. Isaac Sim 6.2 (Isaac Lab 3.0) renders
