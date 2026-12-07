@@ -223,6 +223,8 @@ file and choose **Download…**.
 | `No such file ... isaac-lab_2.3.2.sif` | run `./install.sh` first (or again, if scratch was purged) |
 | `CANCELLED` with low GPU use, or an HPC warning email | Torch cancels GPU jobs under 50 % use; check `logs/gpu_<id>.csv`. Keep CPU work (plots, videos, encoding) in `post.slurm`, and raise `--num_envs` |
 | Graphs or videos missing after a run | run the CPU job again: `./train.sh post logs/results/<date>` |
+| Evaluate failed but training finished | `./train.sh resume logs/results/<date>` reruns evaluate, render and the CPU job on that run's newest checkpoint |
+| `Segmentation fault` within seconds of Isaac Sim starting (`appState = 'startup'`) | an occasional startup crash; every job now retries once when Isaac Sim dies in its first 3 min, and copies the crash trace to `logs/*.py.txt` |
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
 | Rendered video turns grey part way through | Flow smoke building up over the scene; the render now scales smoke to 10 % (`--smoke 0.1` in `render_replay.py`, use `0` to turn it off) |

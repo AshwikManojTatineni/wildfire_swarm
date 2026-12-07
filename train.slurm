@@ -85,36 +85,46 @@ apptainer exec \
 set -euo pipefail
 cd /workspace/run
 ISAACLAB=/workspace/isaaclab/isaaclab.sh
+sim() {
+  local start=$SECONDS rc=0
+  $ISAACLAB -p "$@" || rc=$?
+  if [ "$rc" -ne 0 ] && [ $((SECONDS - start)) -lt 180 ]; then
+    echo "Isaac Sim crashed at startup (exit $rc); trying once more" >&2
+    rc=0; $ISAACLAB -p "$@" || rc=$?
+  fi
+  return "$rc"
+}
 
 export PYTHONPATH="/workspace/run/source/narrow_corridor_robot${PYTHONPATH:+:$PYTHONPATH}"
 $ISAACLAB -p -m pip install --no-deps --no-build-isolation -e /workspace/run/source/narrow_corridor_robot \
   || echo "pip install skipped; using PYTHONPATH"
 
 if [ "$MODE" = "smoke" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
+  sim scripts/skrl/play.py --task "$TASK" --random --num_envs 2048 --steps 600 --headless
 elif [ "$MODE" = "rtx3" ]; then
-  $ISAACLAB -p scripts/render/rtx_probe.py --out logs/rtx_probe
+  sim scripts/render/rtx_probe.py --out logs/rtx_probe
 elif [ "$MODE" = "preview" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record "$RESULTS/replay.npz" \
+  sim scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record "$RESULTS/replay.npz" \
     --headless $TRAIN_ARGS
 elif [ "$MODE" = "record" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
+  sim scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
     --record "$RESULTS/replay.npz" --headless $TRAIN_ARGS
 elif [ "$MODE" = "compare" ] || [ "$MODE" = "evaluate" ]; then
-  $ISAACLAB -p scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" --no_post $TRAIN_ARGS
+  sim scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" --no_post $TRAIN_ARGS
   if [ "$MODE" = "evaluate" ]; then
-    $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
+    sim scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
       --record "$RESULTS/replay.npz" --headless
   fi
 elif [ "$MODE" = "render" ]; then
   REPLAY="$RESULTS/replay.npz"
   [ -f "$REPLAY" ] || REPLAY=logs/replay/replay.npz
-  $ISAACLAB -p scripts/render/render_replay.py --replay "$REPLAY" --out "$RESULTS/swarm.mp4"
+  sim scripts/render/render_replay.py --replay "$REPLAY" --out "$RESULTS/swarm.mp4"
 else
-  $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
+  sim scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
 fi
 '
 
+cp "${CACHE_ROOT}"/kit-data/Kit/Isaac-Sim/*/*.py.txt "${PROJECT_DIR}/logs/" 2>/dev/null   && echo "Isaac Sim crash traces copied to logs/*.py.txt" >&2 || true
 rm -rf "${CACHE_ROOT}"
 kill $GPU_LOG 2>/dev/null || true
 awk -F', ' 'NR > 1 { gsub(/ %/, "", $2); s += $2; n++ } END { if (n) printf "Mean GPU use %.0f %% over %d min\n", s / n, n }' \

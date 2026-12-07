@@ -17,6 +17,14 @@ case "${1:-}" in
     P=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable --dependency=afterany:"${R%%;*}" post.slurm)
     echo "Submitted $STEP $ID -> render ${R%%;*} -> videos (CPU) ${P%%;*}; results in $RUN"
     ;;
+  resume)
+    [ -d "${2:-}" ] || { echo "Usage: ./train.sh resume logs/results/<date>" >&2; exit 1; }
+    EXPORT=(--export="ALL,RESULTS=$2")
+    E=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable train.slurm evaluate)
+    R=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable "${RENDER[@]}" --dependency=afterok:"${E%%;*}" train.slurm render)
+    P=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --dependency=afterany:"${R%%;*}" post.slurm)
+    echo "Submitted evaluate ${E%%;*} -> render ${R%%;*} -> graphs and videos (CPU) ${P%%;*}; results in $2"
+    ;;
   post|encode)
     [ -n "${2:-}" ] || { echo "Usage: ./train.sh post logs/results/<date>" >&2; exit 1; }
     "${SUBMIT[@]}" --export="ALL,RESULTS=$2" post.slurm
