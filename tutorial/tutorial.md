@@ -148,7 +148,7 @@ when run by hand):
 Forests where not every spot was reached count as the full 90 s. Without a checkpoint the job compares
 only the classical methods.
 
-## 4. Rendered video and live map video (two chained jobs, about 1.5-2.5 h)
+## 4. Rendered video and live map video (record, render and a CPU job, each capped at 2 h)
 
 The render step needs the Isaac Lab 3.0 container. Pull it once (the 2.3.2 image is kept):
 
