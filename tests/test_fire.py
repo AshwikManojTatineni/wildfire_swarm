@@ -112,3 +112,16 @@ def test_ignitions_keep_away_from_offset_start():
     lit = g.centers.view(-1, 2)[pick.flatten()]
     assert ((lit - start).norm(dim=1) >= 9.0).all()
     assert g.burning().flatten(1).sum(1).tolist() == [3, 3, 3, 3]
+
+
+def test_seeded_fire_ignores_other_random_draws():
+    runs = []
+    for noise in (0, 50):
+        g = grid(spread_prob=0.3)
+        g.seed(4)
+        ignite_center(g)
+        for _ in range(8):
+            torch.rand(noise)
+            g.step(1.0)
+        runs.append(g.ever.clone())
+    assert torch.equal(runs[0], runs[1]) and runs[0].sum() > 1

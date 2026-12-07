@@ -68,6 +68,7 @@ class KinematicSwarm:
 
     def reset(self, seed):
         torch.manual_seed(seed)
+        self.fire.seed(seed)
         E, dev, Z = self.E, self.device, self.c["max_zones"]
         a = torch.rand(E, 1, device=dev) * 2 * np.pi + torch.arange(self.ng, device=dev) * 2 * np.pi / self.ng
         self.ugv_xy = self.start + 1.5 * torch.stack([torch.cos(a), torch.sin(a)], -1)
@@ -131,9 +132,11 @@ class KinematicSwarm:
         self.uav_xy = (self.uav_xy + uav_act.clamp(-1, 1) * 4.0 * dt).clamp(-self.tile / 2 + 0.5, self.tile / 2 - 0.5)
         self.t += dt
 
-        spawn = (torch.rand(self.E, device=self.device) < c["new_zone_prob"] * dt) & (self.zones < c["max_zones"])
+        spawn = (self.fire.draw(self.E) < c["new_zone_prob"] * dt) & (self.zones < c["max_zones"])
+        score = self.fire.draw(self.E, self.fire.n * self.fire.n)
         ids = spawn.nonzero().flatten()
-        self._add_zones(ids, self.fire.ignite(ids, 1, c["ignition_min_radius"], tuple(self.start.tolist())))
+        start = tuple(self.start.tolist())
+        self._add_zones(ids, self.fire.ignite(ids, 1, c["ignition_min_radius"], start, score[ids]))
         self.zones[ids] += 1
         self.fire.step(dt)
         dwell = self.ugv_vel.norm(dim=-1) < c["dwell_speed"]

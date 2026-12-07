@@ -25,6 +25,7 @@ class SwarmEnv(DirectMARLEnv):
         super().__init__(cfg, render_mode, **kwargs)
         E, dev = self.num_envs, self.device
         self.fire = FireGrid(E, TILE, cfg.fire_cell, dev, spread_prob=cfg.fire_spread_prob)
+        self.fire.seed(cfg.seed if cfg.seed is not None else 0)
         self.map_heat = torch.zeros_like(self.fire.intensity)
         self.cover = torch.zeros(E, SECTIONS, SECTIONS, device=dev)
         self.burnt = torch.zeros(E, device=dev)
@@ -138,9 +139,10 @@ class SwarmEnv(DirectMARLEnv):
     def _mission_step(self) -> None:
         c, dt, t = self.cfg, self.step_dt, self._step_terms
         self.extras.pop("log", None)
-        spawn = (torch.rand(self.num_envs, device=self.device) < c.new_zone_prob * dt) & (self.zones < c.max_zones)
+        spawn = (self.fire.draw(self.num_envs) < c.new_zone_prob * dt) & (self.zones < c.max_zones)
+        score = self.fire.draw(self.num_envs, self.fire.n * self.fire.n)
         ids = spawn.nonzero().flatten()
-        self._add_zones(ids, self.fire.ignite(ids, 1, c.ignition_min_radius, START_XY))
+        self._add_zones(ids, self.fire.ignite(ids, 1, c.ignition_min_radius, START_XY, score[ids]))
         self.zones[ids] += 1
         self.fire.step(dt)
         ugv = self._ugv_local()

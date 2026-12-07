@@ -169,6 +169,8 @@ class IsaacBackend:
 
     def run(self, method, steps):
         torch.manual_seed(self.args.seed)
+        self.base.fire.seed(self.args.seed)
+        self.env._reset_once = True
         obs, _ = self.env.reset()
         planner = None
         if method != "policy":

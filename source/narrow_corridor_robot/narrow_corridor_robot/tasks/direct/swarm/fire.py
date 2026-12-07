@@ -33,8 +33,15 @@ class FireGrid:
         self.heat = torch.zeros(shape, device=device)
         self.ever = torch.zeros(shape, dtype=torch.bool, device=device)
         self._tick_clock = 0.0
+        self.gen: torch.Generator | None = None
         c = (torch.arange(self.n, device=device, dtype=torch.float32) + 0.5) * self.cell_m - self.size_m / 2
         self.centers = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
+
+    def seed(self, seed: int) -> None:
+        self.gen = torch.Generator(device=self.device).manual_seed(int(seed))
+
+    def draw(self, *shape: int) -> torch.Tensor:
+        return torch.rand(shape, device=self.device, generator=self.gen)
 
     def burning(self) -> torch.Tensor:
         return self.intensity > self.extinguish_below
@@ -59,13 +66,14 @@ class FireGrid:
         self.ever[env_ids] = False
         return self.ignite(env_ids, num_ignitions, clearing_radius, start)
 
-    def ignite(self, env_ids: torch.Tensor, count: int, clearing_radius: float, start=(0.0, 0.0)):
+    def ignite(self, env_ids: torch.Tensor, count: int, clearing_radius: float, start=(0.0, 0.0),
+               score: torch.Tensor | None = None):
         if count <= 0 or len(env_ids) == 0:
             return torch.zeros(len(env_ids), max(count, 0), dtype=torch.long, device=self.device)
         origin = torch.tensor(start, device=self.device, dtype=torch.float32)
         far = (self.centers - origin).norm(dim=-1).flatten() >= clearing_radius
         fresh = (~self.ever[env_ids]).flatten(1) & (self.fuel[env_ids] > 0).flatten(1)
-        score = torch.rand(len(env_ids), self.n * self.n, device=self.device)
+        score = torch.rand(len(env_ids), self.n * self.n, device=self.device) if score is None else score.clone()
         score[:, ~far] = -1.0
         score[~fresh] = -1.0
         pick = score.topk(count, dim=1).indices
@@ -80,7 +88,7 @@ class FireGrid:
         kernel = torch.tensor([[0.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], device=self.device)
         k = F.conv2d(lit, kernel.view(1, 1, 3, 3), padding=1).squeeze(1)
         p = 1.0 - (1.0 - self.spread_prob) ** k
-        new = (~self.burning()) & (self.fuel > 0) & (k > 0) & (torch.rand_like(p) < p)
+        new = (~self.burning()) & (self.fuel > 0) & (k > 0) & (self.draw(*p.shape) < p)
         self.intensity[new] = self.ignition_intensity
         self.ever |= new
 
