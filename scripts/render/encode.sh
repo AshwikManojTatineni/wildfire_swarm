@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-FRAMES="logs/replay/swarm_frames"
-OUT="logs/replay/swarm.mp4"
+FRAMES="${1:-logs/replay/swarm_frames}"
+OUT="${2:-logs/replay/swarm.mp4}"
 [ -d "$FRAMES" ] || { echo "No frames in $FRAMES; run ./train.sh render first." >&2; exit 1; }
 apptainer exec --containall --env PYTHONUNBUFFERED=1 \
   -B "$PWD:/workspace/run:rw" \

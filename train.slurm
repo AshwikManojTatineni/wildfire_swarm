@@ -20,6 +20,9 @@ MODE="${1:-train}"
 export APPTAINERENV_TRAIN_ARGS="$*"
 export APPTAINERENV_MODE="$MODE"
 export APPTAINERENV_TASK="Isaac-NCR-Swarm-Direct-v0"
+RESULTS="${RESULTS:-logs/results/job_${SLURM_JOB_ID}}"
+export APPTAINERENV_RESULTS="$RESULTS"
+mkdir -p "${SLURM_SUBMIT_DIR}/${RESULTS}"
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 SIF_IMAGE="/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif"
@@ -88,26 +91,34 @@ if [ "$MODE" = "smoke" ]; then
 elif [ "$MODE" = "rtx3" ]; then
   $ISAACLAB -p scripts/render/rtx_probe.py --out logs/rtx_probe
 elif [ "$MODE" = "preview" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record logs/replay/replay.npz --headless $TRAIN_ARGS
-  $ISAACLAB -p scripts/render/map_video.py --replay logs/replay/replay.npz --out logs/replay/map.mp4
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --random --num_envs 16 --steps 300 --record "$RESULTS/replay.npz"     --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/render/map_video.py --replay "$RESULTS/replay.npz" --out "$RESULTS/map.mp4" --title "Random actions"
 elif [ "$MODE" = "record" ]; then
-  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 600 --record logs/replay/replay.npz --headless $TRAIN_ARGS
-  $ISAACLAB -p scripts/render/map_video.py --replay logs/replay/replay.npz --out logs/replay/map.mp4
-elif [ "$MODE" = "compare" ]; then
-  $ISAACLAB -p -c "import matplotlib" 2>/dev/null || {
-    $ISAACLAB -p -m pip install --target /tmp/pylib matplotlib && export PYTHONPATH="$PYTHONPATH:/tmp/pylib"; }
-  $ISAACLAB -p scripts/eval/compare.py --task "$TASK" --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900     --record "$RESULTS/replay.npz" --headless $TRAIN_ARGS
+  $ISAACLAB -p scripts/render/map_video.py --replay "$RESULTS/replay.npz" --out "$RESULTS/map.mp4"
+elif [ "$MODE" = "compare" ] || [ "$MODE" = "evaluate" ]; then
+  $ISAACLAB -p -c "import matplotlib, moviepy" 2>/dev/null || {
+    $ISAACLAB -p -m pip install --target /tmp/pylib matplotlib moviepy && export PYTHONPATH="$PYTHONPATH:/tmp/pylib"; }
+  $ISAACLAB -p scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" $TRAIN_ARGS
+  if [ "$MODE" = "evaluate" ]; then
+    $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
+      --record "$RESULTS/replay.npz" --headless
+    $ISAACLAB -p scripts/render/map_video.py --replay "$RESULTS/replay.npz" --out "$RESULTS/map.mp4"
+  fi
 elif [ "$MODE" = "render" ]; then
-  $ISAACLAB -p scripts/render/render_replay.py --replay logs/replay/replay.npz --out logs/replay/swarm.mp4
+  REPLAY="$RESULTS/replay.npz"
+  [ -f "$REPLAY" ] || REPLAY=logs/replay/replay.npz
+  $ISAACLAB -p scripts/render/render_replay.py --replay "$REPLAY" --out "$RESULTS/swarm.mp4"
 else
   $ISAACLAB -p scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
 fi
 '
 
 rm -rf "${CACHE_ROOT}"
-if [ "$MODE" = "render" ] && [ -d "${PROJECT_DIR}/logs/replay/swarm_frames" ]; then
-  cd "${PROJECT_DIR}" && bash scripts/render/encode.sh
+if [ "$MODE" = "render" ] && [ -d "${PROJECT_DIR}/${RESULTS}/swarm_frames" ]; then
+  cd "${PROJECT_DIR}" && bash scripts/render/encode.sh "${RESULTS}/swarm_frames" "${RESULTS}/swarm.mp4" \
+    && rm -rf "${RESULTS}/swarm_frames"
 fi
-[ "$MODE" = "compare" ] && { echo "Graphs:"; ls -d "${PROJECT_DIR}"/logs/compare/*/ 2>/dev/null | tail -1; }
-echo "Videos:"
-find "${PROJECT_DIR}/logs" -name "*.mp4" -mmin -180 -print 2>/dev/null || true
+echo "Results in ${PROJECT_DIR}/${RESULTS}:"
+find "${PROJECT_DIR}/${RESULTS}" -maxdepth 2 \( -name "*.mp4" -o -name "*.png" -o -name "*.md" -o -name "*.csv" \) \
+  -print 2>/dev/null | sort || true

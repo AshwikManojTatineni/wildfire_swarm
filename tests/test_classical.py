@@ -25,7 +25,7 @@ def test_team_starts_at_start_edge(trees):
 def test_every_method_moves_the_team_towards_fire(trees, method):
     sim = ks.KinematicSwarm(trees)
     sim.reset(0)
-    planner = ks.classical.Planner(method, sim.trees, sim.tile, seed=0)
+    planner = ks.classical.Planner(method, sim.tile, "cpu", seed=0)
     start = sim.ugv_xy.clone()
     for _ in range(150):
         ugv, uav = planner.act(sim.team())

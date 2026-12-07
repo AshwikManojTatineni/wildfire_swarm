@@ -77,3 +77,39 @@ def fire_zones(heat, centers, thr):
         w = heat[cells]
         zones.append((centers[cells], w, (centers[cells] * w[:, None]).sum(0) / w.sum()))
     return zones
+
+
+NEIGHBOURS = [(sx, sy) for sx in (-1, 0, 1) for sy in (-1, 0, 1) if sx or sy]
+
+
+def mirror_xy(xy, sx, sy, half):
+    out = np.array(xy, dtype=np.float32, copy=True)
+    if sx:
+        out[..., 0] = sx * 2 * half - out[..., 0]
+    if sy:
+        out[..., 1] = sy * 2 * half - out[..., 1]
+    return out
+
+
+def surround_ground(verts, ground_faces, half, ring):
+    vs, fs, offset = [verts], [ground_faces], len(verts)
+    for sx, sy in NEIGHBOURS:
+        v = verts.copy()
+        v[:, :2] = mirror_xy(verts[:, :2], sx, sy, half)
+        f = ground_faces[:, ::-1] if bool(sx) != bool(sy) else ground_faces
+        centre = v[f].mean(axis=1)[:, :2]
+        f = f[(np.abs(centre) < half + ring).all(axis=1)]
+        vs.append(v)
+        fs.append(f + offset)
+        offset += len(v)
+    return np.concatenate(vs), np.concatenate(fs)
+
+
+def surround_items(items, half, ring):
+    out = list(items)
+    for sx, sy in NEIGHBOURS:
+        for item in items:
+            xy = mirror_xy(item[1], sx, sy, half)
+            if (np.abs(xy) < half + ring).all():
+                out.append((item[0], xy, *item[2:]))
+    return out

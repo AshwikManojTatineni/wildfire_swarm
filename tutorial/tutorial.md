@@ -4,9 +4,11 @@ As in the Go2 project, there are two jobs:
 
 - **Install** (`./install.sh`): a CPU-only job. It pulls the Isaac Lab 2.3.2 container and
   downloads the Crazyflie and Jetbot robot models once.
-- **Train** (`./train.sh`): a one-GPU job that trains the swarm with MAPPO.
+- **Train** (`./train.sh`): three chained jobs. MAPPO training on one GPU, then the comparison with
+  the classical planners plus a recording of the policy, then the path-traced video on an L40S. All
+  results land in one folder, `logs/results/<date>/`.
   - `./train.sh smoke` runs random actions instead, a quick check that everything loads.
-  - `./train.sh video` records the trained policy and renders it to an mp4.
+  - `./train.sh train` trains only; `./train.sh video` records and renders the newest checkpoint.
 
 ## 0. Connect and clone (login node, light work only)
 
@@ -69,9 +71,9 @@ such as `Robot models missing` means `./install.sh` has to run first.
 ```
 
 This is `./train.sh video` without a policy. The robots take random actions for 30 s in 16 forests,
-forest 0 (or `--replay_env`) is saved to `logs/replay/replay.npz`, and the L40S job renders it with
-LARIAD's assets to `logs/replay/swarm.mp4`; the live map is drawn to `logs/replay/map.mp4`. Use it to check the hills, trees, rocks and vegetation; the
-robots will just wander. It replaces any earlier `replay.npz`.
+forest 0 (or `--replay_env`) is saved to `logs/results/<date>_preview/replay.npz`, and the L40S job
+renders it with LARIAD's assets to `swarm.mp4` in the same folder; the live map is drawn to `map.mp4`.
+Use it to check the hills, trees, rocks and vegetation; the robots will just wander.
 
 To see all 64 forest tiles that training uses at once, without a GPU, run on any machine with numpy,
 trimesh and matplotlib:
@@ -88,17 +90,19 @@ holds one eighth of the environments, spread over its eight rows.
 ## 3. Train (one GPU, 2 h cap)
 
 ```bash
-./train.sh                                        # 2048 environments, MAPPO
-./train.sh train --num_envs 8192 --max_iterations 2000   # extra args go to train.py
+./train.sh                                        # train -> compare and record -> render
+./train.sh all --num_envs 8192 --max_iterations 2000     # extra args go to train.py
+./train.sh train                                  # training only
 ```
 
 skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`.
-Training stops on its own once the mean episode return has not improved by 2 % over 6 checks
-(240 steps apart); the log shows `[CONVERGENCE]` lines and `convergence.csv` holds the curve.
-`./train.sh` also queues the comparison job (section 3b), which starts when training finishes.
+Training stops on its own once the mean episode return has not improved by 2 % over 8 checks
+(240 steps apart, at least 3000 steps); the log shows `[CONVERGENCE]` lines and `convergence.csv`
+holds the curve. The evaluation job starts when training ends, even on a time-out, and uses the
+newest checkpoint.
 
-Checkpoints from the earlier one-UAV, four-Jetbot team do not load into the three-UAV, six-Jetbot
-team, so train again before `./train.sh video`.
+Checkpoints from before the consensus maps and smoke (observations grew by 6 values per robot) do not
+load, so train again.
 
 If training hits the 2 h cap (`sacct` shows `TIMEOUT`), the checkpoints written so far are kept.
 Lower `--max_iterations`, or watch the reward curve first:
@@ -110,17 +114,27 @@ tensorboard --logdir logs/skrl/ncr_swarm
 
 ## 3b. Compare with classical navigation (one GPU, about 1-2 h)
 
-Runs after `./train.sh` on its own; to run it again by hand:
+Runs after training as part of `./train.sh` (the `evaluate` job); to run it again by hand:
 
 ```bash
+./train.sh evaluate                                 # comparison, then a 90 s policy recording and map.mp4
 ./train.sh compare                                  # newest checkpoint, 128 forests, 90 s each
 ./train.sh compare --num_envs 64 --steps 600        # extra args go to scripts/eval/compare.py
 ./train.sh compare --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/best_agent.pt
 ```
 
 The learned policy and every classical method run in turn on the same forests and the same fire
-starts (same seed). The team starts at the west edge each time. Results go to
-`logs/compare/<date>_isaac/`:
+starts (same seed), and every method plans on the robots' own consensus maps. The team starts at the
+west edge each time. Results go to the run folder (`logs/results/<date>/`, or `logs/results/job_<id>/`
+when run by hand):
+
+| Folder / file | Holds |
+| --- | --- |
+| `methods/<method>.mp4` | live map of forest 0 driven by that method (policy or classical) |
+| `methods/all_methods.mp4` | all methods side by side, each with its spots reached and coverage |
+| `convergence/` | the training run's `convergence.csv`, TensorBoard events and `convergence.png` |
+| `comparison/` | the graphs below and `results.npz` |
+
 
 | File | Shows |
 | --- | --- |
@@ -149,14 +163,14 @@ Then:
 
 This submits two jobs; the second starts only if the first succeeds:
 
-1. **`record`** (any GPU, Isaac Lab 2.3.2): loads the newest checkpoint, runs 16 forests for 600 steps
-   (60 s), and saves forest 0 to `logs/replay/replay.npz`: the robots' positions and joints 30 times per
+1. **`record`** (any GPU, Isaac Lab 2.3.2): loads the newest checkpoint, runs 16 forests for 900 steps
+   (90 s), and saves forest 0 to `logs/results/<date>_record/replay.npz`: the robots' positions and joints 30 times per
    second, the fire grid, the team's shared map and coverage, and the forest mesh. During the run a
    separate fire-service process receives the fire and robot positions and returns heat flux, a costmap,
-   smoke and each robot's heat dose; these are saved too. The job then draws `logs/replay/map.mp4`, a
+   smoke and each robot's heat dose; these are saved too. The job then draws `map.mp4`, a
    top-down live map: true fire and burned forest, the fire the team has mapped, the heat-flux costmap,
-   drifting smoke, the 16 sections and which are reached, every robot as a node with its radio links
-   and trail, the fire zones as nodes, and an A* path from each AMR to the zone it is assigned to
+   drifting smoke, the trees the team's LiDARs have mapped (white dots), the 16 sections and which are
+   reached, every robot as a node with the radio links that were up at that moment and its trail, the fire zones as nodes, and an A* path from each AMR to the zone it is assigned to
    (re-planned 5 times per second on the costmap, avoiding trunks; cost = distance x (1 + 5 x cost/100),
    as in Fire as a Service). The UAVs head for the nearest section nobody has reached. The paths are a
    planner drawn on top of the policy's real motion, not what drives the robots.
@@ -170,7 +184,9 @@ This submits two jobs; the second starts only if the first succeeds:
    by the fire service's flame height, and orange lights light the trees around each fire zone. If the
    Flow extension or its fire preset is missing in the container, the log says so and burning cells show
    as glowing orange blocks instead. The robots are hidden under the canopy, so each one is drawn as a
-   pulsing signal marker with its name (yellow: UAV, cyan: AMR). The frames are encoded to mp4 at the end.
+   pulsing signal marker with its name (yellow: UAV, cyan: AMR). The tile is mirrored into a 16 m ring
+   around it and the camera stays over the forest, so the frame never shows the empty space past the
+   tile edge. The frames are encoded to mp4 at the end.
 
    Faster, lower-quality options: `--quality realtime` (RTX real-time mode with the DL denoiser) or a
    lower `--spp`, passed to the render step by editing the `render` line in `train.slurm`.
@@ -183,16 +199,15 @@ environments sit on different tiles. To film another forest, pick its environmen
 `./train.sh video --replay_env 5 --seed 7`.
 To use another RT-core GPU: `RENDER_OPTS="--gres=gpu:<type>:1 --mem=32GB --time=02:00:00" ./train.sh video`.
 
-To copy the video to your laptop (same login host as `ssh`):
+To copy a run to your laptop (same login host as `ssh`):
 
 ```bash
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/swarm.mp4 .
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/map.mp4 .
+scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/results/<date> .
 ```
 
 The `Videos:` lines at the end of `logs/train_<id>.out` give the exact path. You can also use
 [Open OnDemand](https://services.rt.nyu.edu/docs/hpc/ood/ood_intro/): go to **Files → Home Directory →
-wildfire_swarm/logs/replay/**, then use **Download**. In VS Code Remote-SSH, right-click the
+wildfire_swarm/logs/results/<date>/**, then use **Download**. In VS Code Remote-SSH, right-click the
 file and choose **Download…**.
 
 `logs/` is git-ignored. Delete old runs when you no longer need them (`myquota` shows home usage).
@@ -209,4 +224,6 @@ file and choose **Download…**.
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
 | Rendered video turns grey part way through | Flow smoke building up over the scene; the render now scales smoke to 10 % (`--smoke 0.1` in `render_replay.py`, use `0` to turn it off) |
-| No `swarm.mp4` after `render` | the frames are in `logs/replay/swarm_frames/`; run `./train.sh encode` |
+| No `swarm.mp4` after `render` | the frames are in `logs/results/<date>/swarm_frames/`; run `./train.sh encode logs/results/<date>` |
+| Half the rendered frame is grey | the camera looked past the tile edge; fixed by the mirrored ring, re-run `./train.sh render` |
+| Training stops at about 1700 steps with `best -inf` | the old convergence check never stored a best return; fixed, pull the latest code |

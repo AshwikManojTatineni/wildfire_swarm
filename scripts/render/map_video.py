@@ -14,7 +14,7 @@ SECTIONS = 4
 GRID = 0.5
 COST_WEIGHT = 5.0
 REACH = 2.5
-COMM_RANGE = 15.0
+COMM_RANGE = {"air": 60.0, "mixed": 30.0, "ground": 15.0}
 FOOTPRINT = 12.0
 UAV_COLOR, UGV_COLOR = (255, 214, 0), (0, 200, 255)
 W, H, MAP = 1280, 720, 720
@@ -98,10 +98,19 @@ def main():
     parser.add_argument("--replay", default="logs/replay/replay.npz")
     parser.add_argument("--out", default="logs/replay/map.mp4")
     parser.add_argument("--replan", type=int, default=6, help="Replan every N frames.")
+    parser.add_argument("--title", default="Learned MAPPO policy")
     parser.add_argument("--no_encode", action="store_true")
     args = parser.parse_args()
+    render(args.replay, args.out, args.title, args.replan, not args.no_encode)
 
-    rp = np.load(args.replay)
+
+def linked(i, j, nu, dist):
+    kind = "air" if i < nu and j < nu else ("mixed" if i < nu or j < nu else "ground")
+    return dist < COMM_RANGE[kind]
+
+
+def render(replay, out, title="", replan=6, encode=True):
+    rp = np.load(replay)
     verts, faces = rp["verts"], rp["faces"]
     ground, trees, _ = split_scene(verts, faces)
     centers = rp["fire_centers"]
@@ -113,7 +122,8 @@ def main():
     ugv = rp["ugv_pos"]
     nu, ng = uav.shape[1], ugv.shape[1]
     frames = len(ugv)
-    has = {k: k in rp.files for k in ("cost", "smoke", "known", "cover", "dose", "flux", "svc_t", "svc_ms", "t")}
+    has = {k: k in rp.files for k in ("cost", "smoke", "known", "cover", "dose", "flux", "svc_t", "svc_ms", "t",
+                                      "occ", "links")}
     planner = Planner(trees, size)
 
     g = np.linspace(-size / 2, size / 2, 160)
@@ -136,7 +146,7 @@ def main():
     background = Image.alpha_composite(background.convert("RGBA"), canopy)
 
     big, small = font(18), font(13)
-    frame_dir = os.path.splitext(args.out)[0] + "_frames"
+    frame_dir = os.path.splitext(out)[0] + "_frames"
     os.makedirs(frame_dir, exist_ok=True)
     for f in glob.glob(f"{frame_dir}/*.png"):
         os.remove(f)
@@ -155,7 +165,7 @@ def main():
         team_xy = np.concatenate([uav[k, :, :2], ugv[k, :, :2]])
 
         zones = sorted(fire_zones(known, centers, HOT), key=lambda z: -z[1].sum())
-        if k % args.replan == 0:
+        if k % replan == 0:
             goals = [z[0][np.argmin(np.linalg.norm(z[0] - z[2], axis=1))] for z in zones]
             pick = assign(ugv[k, :, :2], goals)
             for i, j in enumerate(pick):
@@ -203,12 +213,20 @@ def main():
         for (i, j) in zip(*np.nonzero(known > HOT)):
             u, v = to_px(centers[i, j])
             d.rectangle((u - cs / 2, v - cs / 2, u + cs / 2, v + cs / 2), outline=(255, 255, 120, 220), width=1)
+        if has["occ"]:
+            occ = rp["occ"][k]
+            og = size / occ.shape[0]
+            for (i, j) in zip(*np.nonzero(occ)):
+                u, v = to_px(((i + 0.5) * og - size / 2, (j + 0.5) * og - size / 2))
+                d.rectangle((u - 1.5, v - 1.5, u + 1.5, v + 1.5), fill=(235, 235, 255, 150))
         img.alpha_composite(over, (0, 0))
 
         d = ImageDraw.Draw(img, "RGBA")
         for i in range(len(team_xy)):
             for j in range(i + 1, len(team_xy)):
-                if np.linalg.norm(team_xy[i] - team_xy[j]) < COMM_RANGE:
+                on = (rp["links"][k][i, j] if has["links"]
+                      else linked(i, j, nu, np.linalg.norm(team_xy[i] - team_xy[j])))
+                if on:
                     d.line([tuple(to_px(team_xy[i])), tuple(to_px(team_xy[j]))], fill=(255, 255, 255, 45), width=1)
         for i in range(nu):
             u, v = to_px(uav[k, i, :2])
@@ -244,7 +262,7 @@ def main():
 
         x = MAP + 24
         t = float(rp["t"][k]) if has["t"] else k * dt
-        d.text((x, 18), "Live team map and plans", font=big, fill=(255, 255, 255, 255))
+        d.text((x, 18), title or "Live team map and plans", font=big, fill=(255, 255, 255, 255))
         burning = int((heat > HOT).sum())
         lines = [
             f"time {t:6.1f} s",
@@ -277,7 +295,8 @@ def main():
             "red haze: fire-service heat-flux costmap (0-100 = 0-83 kW/m2)",
             "grey haze: smoke drifting with the wind   dark: burned forest",
             "blue tint: sections reached   cyan dashes: A* path to the assigned zone",
-            "white lines: robots within 15 m radio range   squares: UAV thermal view",
+            "white lines: radio links (60 m air, 30 m air-ground, 15 m ground)",
+            "white dots: obstacles in the AMRs' consensus map   squares: UAV thermal view",
         ]
         for row, line in enumerate(notes):
             d.text((x, y + 18 * row), line, font=small, fill=(150, 160, 175, 255))
@@ -286,13 +305,16 @@ def main():
             print(f"[MAP] frame {k}/{frames}", flush=True)
 
     print(f"[MAP] {frames} frames saved to {frame_dir}")
-    if not args.no_encode:
-        from moviepy.video.io.ImageSequenceClip import ImageSequenceClip
+    if encode:
+        write_video(sorted(glob.glob(f"{frame_dir}/*.png")), out, round(1 / dt))
+    return frame_dir
 
-        files = sorted(glob.glob(f"{frame_dir}/*.png"))
-        ImageSequenceClip(files, fps=round(1 / dt)).write_videofile(args.out, codec="libx264", audio=False,
-                                                                     logger=None)
-        print(f"[MAP] video -> {args.out}")
+
+def write_video(files, out, fps):
+    from moviepy.video.io.ImageSequenceClip import ImageSequenceClip
+
+    ImageSequenceClip(files, fps=fps).write_videofile(str(out), codec="libx264", audio=False, logger=None)
+    print(f"[MAP] video -> {out}")
 
 
 if __name__ == "__main__":

@@ -45,9 +45,9 @@ parser.add_argument(
     help="The RL algorithm used for training the skrl agent.",
 )
 parser.add_argument("--converge_every", type=int, default=240, help="Env steps between convergence checks.")
-parser.add_argument("--converge_patience", type=int, default=6, help="Checks without improvement before stopping.")
+parser.add_argument("--converge_patience", type=int, default=8, help="Checks without improvement before stopping.")
 parser.add_argument("--converge_tol", type=float, default=0.02, help="Relative improvement that counts as progress.")
-parser.add_argument("--converge_min", type=int, default=1500, help="Train at least this many env steps.")
+parser.add_argument("--converge_min", type=int, default=3000, help="Train at least this many env steps.")
 parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
 )
@@ -233,7 +233,8 @@ def watch_convergence(env, log_dir: str) -> None:
         if state["t"] % args_cli.converge_every == 0:
             value = recent_return()
             if value is not None:
-                if value > state["best"] + args_cli.converge_tol * abs(state["best"]):
+                best = state["best"]
+                if best == -float("inf") or value > best + args_cli.converge_tol * max(abs(best), 1.0):
                     state["best"], state["stale"] = value, 0
                 else:
                     state["stale"] += 1

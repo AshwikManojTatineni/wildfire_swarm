@@ -33,8 +33,10 @@ class Team:
     priority: torch.Tensor
     cover: torch.Tensor
     centers: torch.Tensor
-    trees: torch.Tensor
+    occ: torch.Tensor
     tile: float
+    uav_smoke: torch.Tensor
+    wind: torch.Tensor
 
 
 @dataclass
@@ -51,8 +53,13 @@ def occupancy(trees: torch.Tensor, tile: float) -> torch.Tensor:
     occ = torch.zeros(trees.shape[0], m, m, dtype=torch.bool, device=trees.device)
     for chunk in trees.split(64, dim=1):
         d = torch.hypot(gx[None, None] - chunk[..., 0, None, None], gy[None, None] - chunk[..., 1, None, None])
-        occ |= (d < (chunk[..., 2, None, None] + ROBOT_R + INFLATE) * (chunk[..., 2, None, None] > 0)).any(dim=1)
+        occ |= (d < chunk[..., 2, None, None] * (chunk[..., 2, None, None] > 0)).any(dim=1)
     return occ
+
+
+def inflate(occ: torch.Tensor) -> torch.Tensor:
+    k = 2 * int(math.ceil((ROBOT_R + INFLATE) / GRID)) + 1
+    return F.max_pool2d(occ.float().unsqueeze(1), k, 1, k // 2).squeeze(1) > 0
 
 
 def cell_of(xy: torch.Tensor, m: int, tile: float) -> torch.Tensor:
@@ -127,7 +134,7 @@ def ugv_goals(team: Team, previous: torch.Tensor | None = None):
     return goals, assign
 
 
-def uav_velocity(team: Team, lim: Limits) -> torch.Tensor:
+def uav_velocity(team: Team, lim: Limits, smell: float = 0.05, slope: float = 0.01) -> torch.Tensor:
     goals = explore_goals(team.uav_xy, team.cover, team.tile)
     done = (team.cover.flatten(1) > 0.5).all(dim=1)
     if done.any():
@@ -135,34 +142,53 @@ def uav_velocity(team: Team, lim: Limits) -> torch.Tensor:
         hover = torch.where(valid[:, :1, None], tgt[:, :1], team.uav_xy.mean(dim=1, keepdim=True))
         goals = torch.where(done[:, None, None], hover.expand_as(goals), goals)
     v = goals - team.uav_xy
-    return v / v.norm(dim=-1, keepdim=True).clamp(min=1.0) * lim.uav_speed
+    sweep = v / v.norm(dim=-1, keepdim=True).clamp(min=1.0) * lim.uav_speed
+    level, grad = team.uav_smoke[..., 0], team.uav_smoke[..., 1:]
+    upwind = -team.wind / team.wind.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    climb = grad / grad.norm(dim=-1, keepdim=True).clamp(min=1e-6) + 0.5 * upwind[:, None]
+    climb = climb / climb.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    ahead = team.uav_xy + 6.0 * climb
+    hot = team.heat.flatten(1) > 0.1
+    d = (ahead.unsqueeze(2) - team.centers.view(1, 1, -1, 2)).norm(dim=-1)
+    known = (torch.where(hot.unsqueeze(1), d, torch.full_like(d, 1e6)).min(dim=-1).values < 5.0)
+    seek = (level > smell) & (grad.norm(dim=-1) > slope) & ~known
+    v = torch.where(seek.unsqueeze(-1), climb * lim.uav_speed, sweep)
+    return v + 4.0 * Planner._separation(team.uav_xy, 8.0, 0.3)
 
 
 class Planner:
-    def __init__(self, method: str, trees: torch.Tensor, tile: float, lim: Limits | None = None,
-                 replan_every: int = 10, seed: int = 0):
+    def __init__(self, method: str, tile: float, device, lim: Limits | None = None, replan_every: int = 10,
+                 seed: int = 0):
         if method not in METHODS:
             raise ValueError(f"unknown method {method}, choose from {list(METHODS)}")
-        self.method, self.trees, self.tile = method, trees, tile
+        self.method, self.tile, self.seed = method, tile, seed
         self.lim = lim or Limits()
         self.replan_every, self.count = replan_every, 0
-        self.occ = occupancy(trees, tile)
-        self.m = self.occ.shape[-1]
-        c = (torch.arange(self.m, device=trees.device, dtype=torch.float32) + 0.5) * GRID - tile / 2
+        self.m = int(round(tile / GRID))
+        c = (torch.arange(self.m, device=device, dtype=torch.float32) + 0.5) * GRID - tile / 2
         self.grid_xy = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
+        k = int(math.ceil(1.2 / GRID))
+        r = torch.arange(-k, k + 1, device=device)
+        self.window = torch.stack(torch.meshgrid(r, r, indexing="ij"), dim=-1).view(-1, 2)
         self.field = None
         self.goals = None
         self.assign = None
-        if method == "prm":
-            self._build_roadmap(seed)
+        self.nodes = None
 
     def act(self, team: Team) -> tuple[torch.Tensor, torch.Tensor]:
+        self.sensed = team.occ
+        self.occ = inflate(team.occ)
+        if self.method == "prm" and self.nodes is None:
+            self._build_roadmap(self.seed)
         if self.count % self.replan_every == 0 or self.goals is None:
             self.goals, self.assign = ugv_goals(team, self.goals)
             if self.method in ("harmonic", "dijkstra", "dijkstra_rvo", "dwa", "consensus"):
                 self.field = (self._harmonic(self.goals) if self.method == "harmonic"
                               else self._wavefront(self.goals))
             if self.method == "prm":
+                self.edges = self._visible(self.nodes, self.nodes, self.radius)
+                w = (self.nodes[:, :, None] - self.nodes[:, None]).norm(dim=-1)
+                self.weight = torch.where(self.edges, w, torch.full_like(w, float("inf")))
                 self._route(self.goals)
         self.count += 1
         if self.method == "dwa":
@@ -185,9 +211,13 @@ class Planner:
         return torch.stack([forward / self.lim.ugv_speed, turn / self.lim.ugv_yaw_rate], dim=-1)
 
     def _repulsion(self, xy: torch.Tensor, d0: float = 1.2, eta: float = 0.6) -> torch.Tensor:
-        rel = xy[:, :, None] - self.trees[:, None, :, :2]
-        dist = (rel.norm(dim=-1) - self.trees[:, None, :, 2]).clamp(min=0.05)
-        on = (dist < d0) & (self.trees[:, None, :, 2] > 0)
+        cells = cell_of(xy, self.m, self.tile)[:, :, None] + self.window
+        inside = ((cells >= 0) & (cells < self.m)).all(-1)
+        cells = cells.clamp(0, self.m - 1)
+        occupied = grid_lookup(self.sensed[:, None].expand(-1, xy.shape[1], -1, -1), cells).bool() & inside
+        rel = xy[:, :, None] - self.grid_xy[cells[..., 0], cells[..., 1]]
+        dist = (rel.norm(dim=-1) - GRID / 2).clamp(min=0.05)
+        on = (dist < d0) & occupied
         mag = torch.where(on, eta * (1.0 / dist - 1.0 / d0) / dist**2, torch.zeros_like(dist))
         push = (mag.unsqueeze(-1) * rel / rel.norm(dim=-1, keepdim=True).clamp(min=1e-6)).sum(dim=2)
         return push + self._separation(xy, 0.8, 0.4)
@@ -364,11 +394,8 @@ class Planner:
     def _build_roadmap(self, seed: int, nodes: int = 400, radius: float = 6.0):
         g = torch.Generator(device="cpu").manual_seed(seed)
         free = (~self.occ).flatten(1).float()
-        idx = torch.multinomial(free.cpu() + 1e-9, nodes, replacement=False, generator=g).to(self.trees.device)
+        idx = torch.multinomial(free.cpu() + 1e-9, nodes, replacement=False, generator=g).to(self.grid_xy.device)
         self.nodes = self.grid_xy.view(-1, 2)[idx]
-        self.edges = self._visible(self.nodes, self.nodes, radius)
-        w = (self.nodes[:, :, None] - self.nodes[:, None]).norm(dim=-1)
-        self.weight = torch.where(self.edges, w, torch.full_like(w, float("inf")))
         self.radius = radius
 
     def _visible(self, a: torch.Tensor, b: torch.Tensor, radius: float, samples: int = 12) -> torch.Tensor:

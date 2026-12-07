@@ -25,7 +25,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from scene import fire_zones, ground_lookup, split_scene
+from scene import fire_zones, ground_lookup, split_scene, surround_ground, surround_items
 
 import isaaclab.sim as sim_utils
 from isaaclab.sensors.camera import CameraCfg
@@ -49,6 +49,7 @@ VEG_DENSITY, GRASS_DENSITY = 30.0, 20.0
 CLUSTER_CHANCE, CLUSTER_SIZE, CLUSTER_RADIUS = 0.3, (5, 15), 0.15
 VEG_XY, VEG_Z = (0.7, 1.1), (0.8, 1.0)
 CLEARING = 3.0
+RING = 16.0
 FOCAL, APERTURE = 24.0, 20.955
 UAV_COLOR, UGV_COLOR = (255, 214, 0), (0, 200, 255)
 FLOW_SETTINGS = {
@@ -446,8 +447,11 @@ def main():
         lariad = os.path.isdir(LARIAD)
         source = LARIAD if lariad else "missing"
         print(f"[RENDER] scene: {len(trees)} trees, {len(rocks)} rocks, LARIAD assets: {source}")
-        add_mesh("/World/Ground", verts, ground, diffuse_color=(0.24, 0.28, 0.13), roughness=1.0)
-        height = ground_lookup(verts, ground)
+        half = rp["fire"].shape[-1] * float(rp["fire_centers"][1, 0, 0] - rp["fire_centers"][0, 0, 0]) / 2
+        g_verts, g_faces = surround_ground(verts, ground, half, RING)
+        add_mesh("/World/Ground", g_verts, g_faces, diffuse_color=(0.24, 0.28, 0.13), roughness=1.0)
+        height = ground_lookup(g_verts, g_faces)
+        print(f"[RENDER] forest tile mirrored {RING:.0f} m past each edge so the camera never sees past it")
         if lariad:
             sim_utils.bind_visual_material("/World/Ground", ground_material("/World/GroundMaterial"))
         n = rp["fire"].shape[-1]
@@ -481,15 +485,16 @@ def main():
         sim.reset()
         if lariad:
             lib = Library([m for models, _ in TREES.values() for m in models] + [ROCK, BUSH, BLUEBERRY, GRASS])
-            add_trees(lib, trees)
-            add_rocks(lib, verts, rocks)
-            g = verts[np.unique(ground)][:, :2]
+            all_trees, all_rocks = surround_items(trees, half, RING), surround_items(rocks, half, RING)
+            add_trees(lib, all_trees)
+            add_rocks(lib, verts, all_rocks)
             path_xy = rp["ugv_pos"][::5].reshape(-1, 3)[:, :2]
             start_xy = rp["ugv_pos"][0, :, :2].mean(0)
-            add_vegetation(lib, height, g.min(axis=0), g.max(axis=0), trees, rocks, path_xy, start_xy)
+            edge = np.full(2, half + RING)
+            add_vegetation(lib, height, -edge, edge, all_trees, all_rocks, path_xy, start_xy)
         else:
             lib = Library([])
-            add_trees(lib, trees)
+            add_trees(lib, surround_items(trees, half, RING))
             add_rocks(lib, verts, rocks)
 
         flames = None
@@ -536,7 +541,8 @@ def main():
             team = rp["ugv_pos"][k]
             spread = np.linalg.norm(team[:, :2] - team[:, :2].mean(axis=0), axis=1).max()
             target = 0.93 * target + 0.07 * team.mean(axis=0)
-            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 12.0, 18.0, 45.0)
+            target[:2] = np.clip(target[:2], -half + 6.0, half - 6.0)
+            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 12.0, 18.0, 40.0)
             look = np.array([target[0], target[1], target[2] + 0.1])
             eye = look + dist * VIEW
             aim(camera, eye, look, sim.device)

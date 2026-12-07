@@ -19,5 +19,6 @@ def _load(name: str, folder: Path = SWARM):
 forest = _load("forest")
 fire = _load("fire")
 mission = _load("mission")
+consensus = _load("consensus")
 scene = _load("scene", RENDER)
 fire_service = _load("fire_service", ROOT / "scripts")

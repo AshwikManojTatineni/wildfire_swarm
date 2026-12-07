@@ -20,30 +20,8 @@ def load(name, path):
 
 fire_mod = load("fire", SWARM / "fire.py")
 mission = load("mission", SWARM / "mission.py")
+consensus = load("consensus", SWARM / "consensus.py")
 classical = load("classical", SWARM / "classical.py")
-
-
-def forest_trees(num_envs, seed, tile=40.0):
-    forest = load("forest", SWARM / "forest.py")
-    atlas = load("atlas", ROOT / "scripts/terrain_atlas.py")
-    cfg = atlas.terrain_cfg()
-    cfg.clearing_offset = mission_start()
-    np.random.seed(seed)
-    rng = np.random.default_rng(seed)
-    tiles = []
-    for _ in range(num_envs):
-        meshes, _ = forest.forest_tile(rng.uniform(0.0, 1.0), cfg)
-        rows = []
-        for m in meshes[1:]:
-            (x0, y0, z0), (x1, y1, z1) = m.bounds
-            rows.append(((x0 + x1) / 2 - tile / 2, (y0 + y1) / 2 - tile / 2, (x1 - x0) / 2))
-        tiles.append(rows)
-    t = max(len(r) for r in tiles)
-    out = np.zeros((num_envs, t, 3), np.float32)
-    out[..., :2] = 1e3
-    for i, rows in enumerate(tiles):
-        out[i, :len(rows)] = rows
-    return torch.from_numpy(out)
 
 
 def mission_start():
@@ -56,15 +34,58 @@ def mission_start():
     return (0.0, 0.0)
 
 
+def forest(num_envs, seed, tile=40.0):
+    forest_mod = load("forest", SWARM / "forest.py")
+    atlas = load("atlas", ROOT / "scripts/terrain_atlas.py")
+    cfg = atlas.terrain_cfg()
+    np.random.seed(seed)
+    rng = np.random.default_rng(seed)
+    tiles, mesh = [], None
+    for k in range(num_envs):
+        meshes, _ = forest_mod.forest_tile(rng.uniform(0.0, 1.0), cfg)
+        rows = []
+        for m in meshes[1:]:
+            (x0, y0, _), (x1, y1, _) = m.bounds
+            rows.append(((x0 + x1) / 2 - tile / 2, (y0 + y1) / 2 - tile / 2, (x1 - x0) / 2))
+        tiles.append(rows)
+        if k == 0:
+            verts, faces, offset = [], [], 0
+            for m in meshes:
+                verts.append(np.asarray(m.vertices, np.float32) - np.array([tile / 2, tile / 2, 0.0], np.float32))
+                faces.append(np.asarray(m.faces, np.int64) + offset)
+                offset += len(m.vertices)
+            mesh = (np.concatenate(verts), np.concatenate(faces))
+    t = max(len(r) for r in tiles)
+    out = np.zeros((num_envs, t, 3), np.float32)
+    out[..., :2] = 1e3
+    for i, rows in enumerate(tiles):
+        out[i, :len(rows)] = rows
+    return torch.from_numpy(out), mesh
+
+
+def forest_trees(num_envs, seed, tile=40.0):
+    return forest(num_envs, seed, tile)[0]
+
+
 class KinematicSwarm:
     def __init__(self, trees, tile=40.0, n_uav=3, n_ugv=6, dt=0.1, device="cpu"):
         self.trees, self.tile, self.dt, self.device = trees.to(device), tile, dt, device
         self.E, self.nu, self.ng = trees.shape[0], n_uav, n_ugv
+        self.R = n_uav + n_ugv
         self.start = torch.tensor(mission_start(), device=device)
         self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=0.05)
         self.c = dict(num_ignitions=4, ignition_min_radius=9.0, new_zone_prob=0.02, max_zones=8, reach_radius=4.0,
                       priority_radius=5.0, suppress_radius=3.0, suppress_rate=0.5, dwell_speed=0.15, sections=4,
-                      footprint=6.0)
+                      footprint=6.0, lidar_rays=180, lidar_range=10.0, comm_loss=0.05, wind=(0.5, 2.0),
+                      smoke_tau=15.0, uav_alt=10.0)
+        self.maps = consensus.ConsensusMaps(self.E, self.R, self.fire.n, tile, classical.GRID, device)
+        air = torch.arange(self.R, device=device) < n_uav
+        self.ranges = torch.where(air[:, None] & air[None], 60.0, torch.where(air[:, None] | air[None], 30.0, 15.0))
+        self.near = mission.disk_offsets(self.c["suppress_radius"], 1.0, device)
+        f = int(self.c["footprint"])
+        k = torch.arange(-f, f + 1, device=device)
+        self.square = torch.stack(torch.meshgrid(k, k, indexing="ij"), dim=-1).view(-1, 2)
+        self.here = torch.zeros(1, 2, dtype=torch.long, device=device)
 
     def reset(self, seed):
         torch.manual_seed(seed)
@@ -76,6 +97,12 @@ class KinematicSwarm:
         self.ugv_vel = torch.zeros(E, self.ng, 2, device=dev)
         offs = torch.tensor([[0.0, 1.5 * (i - (self.nu - 1) / 2)] for i in range(self.nu)], device=dev)
         self.uav_xy = (self.start + offs).expand(E, -1, -1).clone()
+        heading = torch.rand(E, device=dev) * 2 * np.pi
+        lo, hi = self.c["wind"]
+        speed = lo + (hi - lo) * torch.rand(E, device=dev)
+        self.wind = speed[:, None] * torch.stack([torch.cos(heading), torch.sin(heading)], -1)
+        self.smoke = torch.zeros_like(self.fire.intensity)
+        self.maps.reset(torch.arange(E, device=dev))
         self.map_heat = torch.zeros_like(self.fire.intensity)
         self.cover = torch.zeros(E, self.c["sections"], self.c["sections"], device=dev)
         self.zone_xy = torch.zeros(E, Z, 2, device=dev)
@@ -91,6 +118,7 @@ class KinematicSwarm:
         self._add_zones(ids, pick)
         self.zones[:] = self.c["num_ignitions"]
         self.priority = torch.zeros_like(self.map_heat)
+        self.amr_heat = torch.zeros_like(self.map_heat)
         self._sense()
 
     def _add_zones(self, ids, pick):
@@ -103,18 +131,37 @@ class KinematicSwarm:
         self.zone_t0[e, slot[ok]] = self.t
 
     def _sense(self):
-        c = self.fire.centers
-        seen = torch.zeros_like(self.map_heat, dtype=torch.bool)
+        m, n, tile = self.maps, self.fire.n, self.tile
+        now = torch.full((self.E,), self.t, device=self.device)
+        source = torch.where(self.fire.burning(), self.fire.intensity, torch.zeros_like(self.fire.intensity))
+        self.smoke = mission.smoke_step(self.smoke, source, self.wind, self.dt, tile, self.c["smoke_tau"])
+        heat = self.fire.intensity.flatten(1)
         for i in range(self.nu):
-            seen |= ((c[None] - self.uav_xy[:, i, None, None]).abs().amax(-1) <= self.c["footprint"])
+            flat, valid = mission.cells_around(self.uav_xy[:, i], self.square, n, 1.0, tile)
+            m.write("heat", i, flat, heat.gather(1, flat), valid, now)
+        rng = mission.lidar_2d(self.ugv_xy, self.ugv_yaw, self.trees, self.c["lidar_rays"], self.c["lidar_range"])
+        ang = self.ugv_yaw[..., None] + torch.linspace(-np.pi, np.pi, self.c["lidar_rays"] + 1,
+                                                       device=self.device)[:-1]
+        hits = self.ugv_xy[:, :, None] + rng[..., None] * torch.stack([torch.cos(ang), torch.sin(ang)], -1)
         for i in range(self.ng):
-            seen |= ((c[None] - self.ugv_xy[:, i, None, None]).norm(dim=-1) <= self.c["suppress_radius"])
-        self.map_heat = torch.where(seen, self.fire.intensity, self.map_heat)
-        self.priority = mission.spread_priority(self.map_heat, self.fire.ever, self.fire.fuel, HOT)
+            flat, valid = mission.cells_around(self.ugv_xy[:, i], self.near, n, 1.0, tile)
+            m.write("heat", self.nu + i, flat, heat.gather(1, flat), valid, now)
+            m.mark_occupied(self.nu + i, hits[:, i], rng[:, i] < self.c["lidar_range"] - 0.05)
+        xy = torch.cat([self.uav_xy, self.ugv_xy], dim=1)
+        flat, valid = mission.cells_around(xy, self.here, n, 1.0, tile)
+        sensed = mission.sample_field(self.smoke, xy, tile).clamp(min=0)
+        for r in range(self.R):
+            m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
+        m.connect(xy, self.ranges, self.fire.draw(self.E, self.R, self.R) < self.c["comm_loss"])
+        m.exchange()
+        self.map_heat = m.fused("heat")
+        self.amr_heat = m.fused("heat", slice(self.nu, None))
+        self.priority = mission.spread_priority(self.amr_heat, self.fire.ever, self.fire.fuel, HOT)
 
     def team(self):
-        return classical.Team(self.ugv_xy, self.ugv_yaw, self.ugv_vel, self.uav_xy, self.map_heat, self.priority,
-                              self.cover, self.fire.centers, self.trees, self.tile)
+        return classical.Team(self.ugv_xy, self.ugv_yaw, self.ugv_vel, self.uav_xy, self.amr_heat, self.priority,
+                              self.cover, self.fire.centers, self.maps.fused_occ(slice(self.nu, None)), self.tile,
+                              mission.smoke_sense(self.smoke, self.uav_xy, self.tile), self.wind)
 
     def step(self, ugv_act, uav_act):
         dt, c = self.dt, self.c
@@ -152,6 +199,19 @@ class KinematicSwarm:
                                  self.t_all)
         out = ~self.fire.burning().flatten(1).any(1)
         self.t_out = torch.where(out & ~torch.isfinite(self.t_out), torch.full_like(self.t_out, self.t), self.t_out)
+
+    def frame(self, k=0):
+        return {
+            "t": np.float32(self.t),
+            "uav_pos": torch.cat([self.uav_xy[k], torch.full((self.nu, 1), self.c["uav_alt"])], -1).numpy(),
+            "ugv_pos": torch.cat([self.ugv_xy[k], torch.zeros(self.ng, 1)], -1).numpy(),
+            "fire": self.fire.intensity[k].numpy().astype(np.float16),
+            "known": self.map_heat[k].numpy().astype(np.float16),
+            "cover": self.cover[k].numpy().copy(),
+            "smoke": np.clip(np.log1p(self.smoke[k].numpy()) / 3.0, 0, 1).astype(np.float16),
+            "occ": self.maps.fused_occ(slice(self.nu, None))[k].numpy().copy(),
+            "links": self.maps.links[k].numpy().copy(),
+        }
 
     def metrics(self):
         active = torch.isfinite(self.zone_t0)

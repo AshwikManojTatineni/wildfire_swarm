@@ -18,7 +18,7 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--video_length", type=int, default=600, help="Length of the recorded video (in steps).")
 parser.add_argument("--record", type=str, default=None, help="Save one forest (robots, fire, terrain) to this .npz for replay.")
 parser.add_argument("--replay_env", type=int, default=0, help="Which environment (forest) --record saves.")
-parser.add_argument("--wind", type=float, nargs=2, default=(1.5, 0.8), help="Wind (m/s) for the fire service.")
+parser.add_argument("--wind", type=float, nargs=2, default=None, help="Wind (m/s); default: the forest's own wind.")
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if args_cli.video:
@@ -164,7 +164,8 @@ def service_init(base, k: int) -> dict:
     top = np.full(n * n, -np.inf)
     np.maximum.at(top, flat, verts[:, 2])
     trees = (top - ground) > 1.5
-    return {"n": n, "cell": cell, "size": size, "ground": ground, "trees": trees, "wind": list(args_cli.wind)}
+    wind = base.wind[k].tolist() if args_cli.wind is None else list(args_cli.wind)
+    return {"n": n, "cell": cell, "size": size, "ground": ground, "trees": trees, "wind": wind}
 
 
 def record(base, k: int, every: int = 8) -> list:
@@ -194,6 +195,8 @@ def record(base, k: int, every: int = 8) -> list:
                 "flux": torch.from_numpy(svc["flux"]),
                 "dose": torch.from_numpy(svc["dose"]),
                 "known": base.map_heat[k].half(),
+                "occ": base.maps.fused_occ(slice(len(base.uavs), None))[k],
+                "links": base.maps.links[k],
                 "cover": base.cover[k],
                 "uav_pos": torch.stack([u.data.root_pos_w[k] - o for u in base.uavs]),
                 "uav_quat": torch.stack([u.data.root_quat_w[k] for u in base.uavs]),
@@ -235,7 +238,7 @@ def save_replay(base, frames: list, path: str) -> None:
     np.savez_compressed(
         path, **data, dt=base.replay_dt, verts=verts, faces=faces, fire_centers=base.fire.centers.cpu().numpy(),
         uav_joint_names=np.array(base.uavs[0].joint_names), ugv_joint_names=np.array(base.ugvs[0].joint_names),
-        wind=np.array(args_cli.wind), suppress_radius=base.cfg.suppress_radius,
+        wind=base.wind[base.replay_env].cpu().numpy(), suppress_radius=base.cfg.suppress_radius,
     )
     print(f"[INFO] Replay with {len(frames)} frames saved to: {path}")
 

@@ -192,9 +192,11 @@ def make(out, convergence_csv=None):
     curves(meta, res, out)
     cdf(meta, res, out)
     rows = summary(meta, res, out)
-    convergence(rows, out, convergence_csv)
+    if convergence_csv:
+        convergence(rows, out, convergence_csv)
     print((out / "summary.md").read_text())
     print(f"[PLOTS] graphs -> {out}")
+    return rows
 
 
 if __name__ == "__main__":

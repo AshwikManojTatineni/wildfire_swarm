@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import torch
 
 
@@ -57,10 +59,17 @@ def fire_reach(map_heat: torch.Tensor, centers: torch.Tensor, xy: torch.Tensor, 
     return (w * d).sum(dim=1) / w.sum(dim=1).clamp(min=1e-6)
 
 
-def spread_priority(heat: torch.Tensor, ever: torch.Tensor, fuel: torch.Tensor, thr: float) -> torch.Tensor:
+def exposure(ever: torch.Tensor, fuel: torch.Tensor) -> torch.Tensor:
     open_fuel = ((~ever) & (fuel > 0)).float().unsqueeze(1)
-    kernel = torch.tensor([[0.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], device=heat.device).view(1, 1, 3, 3)
-    exposed = torch.nn.functional.conv2d(open_fuel, kernel, padding=1).squeeze(1) / 4.0
+    kernel = torch.tensor([[0.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]], device=fuel.device).view(1, 1, 3, 3)
+    return torch.nn.functional.conv2d(open_fuel, kernel, padding=1).squeeze(1) / 4.0
+
+
+def spread_priority(heat: torch.Tensor, ever: torch.Tensor, fuel: torch.Tensor, thr: float,
+                    exposed: torch.Tensor | None = None) -> torch.Tensor:
+    exposed = exposure(ever, fuel) if exposed is None else exposed
+    while exposed.dim() < heat.dim():
+        exposed = exposed.unsqueeze(1)
     return torch.where(heat > thr, heat * (0.25 + exposed), torch.zeros_like(heat))
 
 
@@ -74,3 +83,63 @@ def teammates(xy: torch.Tensor, scale: float) -> torch.Tensor:
     rel = (xy.unsqueeze(1) - xy.unsqueeze(2)) / scale
     keep = ~torch.eye(n, dtype=torch.bool, device=xy.device)
     return rel[:, keep].view(xy.shape[0], n, n - 1, 2).flatten(2)
+
+
+def smoke_step(smoke: torch.Tensor, source: torch.Tensor, wind: torch.Tensor, dt: float, size: float,
+               tau: float = 15.0, diffusion: float = 0.3) -> torch.Tensor:
+    n = smoke.shape[-1]
+    c = (torch.arange(n, device=smoke.device, dtype=torch.float32) + 0.5) / n * 2 - 1
+    gx, gy = torch.meshgrid(c, c, indexing="ij")
+    shift = wind * dt / size * 2
+    grid = torch.stack([gy[None] - shift[:, 1, None, None], gx[None] - shift[:, 0, None, None]], dim=-1)
+    moved = torch.nn.functional.grid_sample(smoke.unsqueeze(1), grid, mode="bilinear", padding_mode="zeros",
+                                            align_corners=False)
+    blur = torch.nn.functional.avg_pool2d(moved, 3, 1, 1, count_include_pad=False)
+    moved = ((1 - diffusion) * moved + diffusion * blur).squeeze(1)
+    return moved * math.exp(-dt / tau) + source * dt
+
+
+def sample_field(field: torch.Tensor, xy: torch.Tensor, size: float) -> torch.Tensor:
+    grid = torch.stack([xy[..., 1], xy[..., 0]], dim=-1) / (size / 2)
+    out = torch.nn.functional.grid_sample(field.unsqueeze(1), grid.unsqueeze(2), mode="bilinear",
+                                          padding_mode="zeros", align_corners=False)
+    return out[:, 0, :, 0]
+
+
+def smoke_sense(smoke: torch.Tensor, xy: torch.Tensor, size: float, baseline: float = 1.0) -> torch.Tensor:
+    d = torch.tensor([[0.0, 0.0], [baseline, 0.0], [-baseline, 0.0], [0.0, baseline], [0.0, -baseline]],
+                     device=xy.device)
+    pts = (xy[:, :, None] + d).flatten(1, 2)
+    s = torch.log1p(sample_field(smoke, pts, size).clamp(min=0.0)).view(*xy.shape[:2], 5)
+    grad = torch.stack([s[..., 1] - s[..., 2], s[..., 3] - s[..., 4]], dim=-1) / (2 * baseline)
+    return torch.cat([s[..., :1], grad], dim=-1)
+
+
+def disk_offsets(radius: float, cell: float, device) -> torch.Tensor:
+    r = int(math.ceil(radius / cell))
+    k = torch.arange(-r, r + 1, device=device)
+    off = torch.stack(torch.meshgrid(k, k, indexing="ij"), dim=-1).view(-1, 2)
+    return off[(off.float() * cell).norm(dim=-1) <= radius]
+
+
+def cells_around(xy: torch.Tensor, offsets: torch.Tensor, n: int, cell: float, size: float):
+    idx = torch.floor((xy + size / 2) / cell).long()
+    cells = idx[..., None, :] + offsets
+    valid = ((cells >= 0) & (cells < n)).all(-1)
+    cells = cells.clamp(0, n - 1)
+    return cells[..., 0] * n + cells[..., 1], valid
+
+
+def lidar_2d(xy: torch.Tensor, yaw: torch.Tensor, trees: torch.Tensor, rays: int, max_dist: float) -> torch.Tensor:
+    ang = yaw[..., None] + torch.linspace(-math.pi, math.pi, rays + 1, device=xy.device)[:-1]
+    d = torch.stack([torch.cos(ang), torch.sin(ang)], dim=-1)
+    best = torch.full(ang.shape, max_dist, device=xy.device)
+    for chunk in trees.split(128, dim=1):
+        rel = chunk[:, None, None, :, :2] - xy[:, :, None, None]
+        proj = (rel * d[..., None, :]).sum(-1)
+        perp2 = (rel * rel).sum(-1) - proj**2
+        r2 = chunk[:, None, None, :, 2] ** 2
+        hit = (perp2 < r2) & (proj > 0) & (chunk[:, None, None, :, 2] > 0)
+        t = proj - (r2 - perp2).clamp(min=0).sqrt()
+        best = torch.minimum(best, torch.where(hit & (t > 0), t, torch.full_like(t, max_dist)).min(-1).values)
+    return best

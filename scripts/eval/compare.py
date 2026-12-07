@@ -1,8 +1,11 @@
 import argparse
+import glob
 import json
 import os
+import shutil
 import sys
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -15,7 +18,8 @@ parser.add_argument("--num_envs", type=int, default=128)
 parser.add_argument("--steps", type=int, default=900, help="Steps per method (10 per simulated second).")
 parser.add_argument("--seed", type=int, default=7)
 parser.add_argument("--checkpoint", type=str, default=None)
-parser.add_argument("--out", type=str, default=None)
+parser.add_argument("--results", type=str, default=None, help="Results folder (default: logs/results/<date>).")
+parser.add_argument("--no_videos", action="store_true", help="Skip the per-method map videos.")
 parser.add_argument("--task", type=str, default="Isaac-NCR-Swarm-Direct-v0")
 parser.add_argument("--algorithm", type=str, default="MAPPO", choices=["IPPO", "MAPPO"])
 CURVES = ("coverage", "zones", "zones_reached", "all_reached", "burning", "burned", "fire_out", "collisions")
@@ -62,13 +66,20 @@ class Recorder:
         return out
 
 
+def tag(frame, metrics, k=0):
+    frame.update({key: np.float32(metrics[key][k].item()) for key in ("zones", "zones_reached", "burned")})
+    return frame
+
+
 class KinematicBackend:
     def __init__(self, args):
         import kinematic_sim as ks
 
         self.ks, self.args = ks, args
-        self.sim = ks.KinematicSwarm(ks.forest_trees(args.num_envs, args.seed))
+        trees, self.mesh = ks.forest(args.num_envs, args.seed)
+        self.sim = ks.KinematicSwarm(trees)
         self.classical, self.dt = ks.classical, self.sim.dt
+        self.centers = self.sim.fire.centers.numpy()
         self.label = "kinematic 2D sim (local check)"
 
     def methods(self):
@@ -76,13 +87,15 @@ class KinematicBackend:
 
     def run(self, method, steps):
         self.sim.reset(self.args.seed)
-        planner = self.classical.Planner(method, self.sim.trees, self.sim.tile, seed=self.args.seed)
-        rec = Recorder(self.sim.E, "cpu")
+        planner = self.classical.Planner(method, self.sim.tile, "cpu", seed=self.args.seed)
+        rec, frames = Recorder(self.sim.E, "cpu"), []
         for _ in range(steps):
             ugv, uav = planner.act(self.sim.team())
             self.sim.step(ugv, uav)
-            rec.update(self.sim.metrics())
-        return rec.result()
+            m = self.sim.metrics()
+            rec.update(m)
+            frames.append(tag(self.sim.frame(0), m))
+        return rec.result(), frames
 
 
 class IsaacBackend:
@@ -93,10 +106,10 @@ class IsaacBackend:
         from skrl.utils.runner.torch import Runner
 
         import narrow_corridor_robot.tasks  # noqa: F401
-        from narrow_corridor_robot.tasks.direct.swarm import classical
+        from narrow_corridor_robot.tasks.direct.swarm import classical, mission
         from narrow_corridor_robot.tasks.direct.swarm.swarm_env_cfg import NUM_UAV, NUM_UGV, TILE
 
-        self.args, self.classical, self.tile = args, classical, TILE
+        self.args, self.classical, self.mission, self.tile = args, classical, mission, TILE
         self.nu, self.ng = NUM_UAV, NUM_UGV
         algorithm = args.algorithm.lower()
         env_cfg = load_cfg_from_registry(args.task, "env_cfg_entry_point")
@@ -107,15 +120,12 @@ class IsaacBackend:
         self.env = SkrlVecEnvWrapper(gym.make(args.task, cfg=env_cfg), ml_framework="torch")
         self.base = self.env.unwrapped
         self.dt = self.base.step_dt
-        self.checkpoint = None
+        self.centers = self.base.fire.centers.cpu().numpy()
+        self.checkpoint, self.runner = None, None
         try:
             root = os.path.abspath(os.path.join("logs", "skrl", agent_cfg["agent"]["experiment"]["directory"]))
             self.checkpoint = os.path.abspath(args.checkpoint) if args.checkpoint else get_checkpoint_path(
                 root, run_dir=f".*_{algorithm}_torch", other_dirs=["checkpoints"])
-        except Exception as exc:
-            print(f"[COMPARE] no checkpoint, the learned policy is skipped: {exc}")
-        self.runner = None
-        if self.checkpoint:
             agent_cfg["trainer"]["close_environment_at_exit"] = False
             agent_cfg["agent"]["experiment"]["write_interval"] = 0
             agent_cfg["agent"]["experiment"]["checkpoint_interval"] = 0
@@ -123,49 +133,55 @@ class IsaacBackend:
             self.runner.agent.load(self.checkpoint)
             self.runner.agent.set_running_mode("eval")
             print(f"[COMPARE] learned policy from {self.checkpoint}")
-        self.trees = self._trees()
+        except Exception as exc:
+            self.runner = None
+            print(f"[COMPARE] the learned policy is skipped, no usable checkpoint ({self.checkpoint}): {exc!r}")
+        self.mesh = self._forest_mesh(0)
         self.label = f"Isaac Lab, {args.num_envs} forests"
 
     def methods(self):
         return (["policy"] if self.runner else []) + list(self.classical.METHODS)
 
-    def _trees(self):
+    def _forest_mesh(self, k):
         import omni.usd
         from pxr import Usd, UsdGeom
-        from scene import split_scene
 
         stage = omni.usd.get_context().get_stage()
-        root = self.base.cfg.terrain.prim_path
-        prim = next(p for p in Usd.PrimRange(stage.GetPrimAtPath(root)) if p.IsA(UsdGeom.Mesh))
+        root = stage.GetPrimAtPath(self.base.cfg.terrain.prim_path)
+        prim = next(p for p in Usd.PrimRange(root) if p.IsA(UsdGeom.Mesh))
         mesh = UsdGeom.Mesh(prim)
-        verts = np.asarray(mesh.GetPointsAttr().Get(), dtype=np.float32)
+        verts = np.asarray(mesh.GetPointsAttr().Get(), dtype=np.float32) - self.base._origins()[k].cpu().numpy()
         faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64).reshape(-1, 3)
-        centre = verts[faces].mean(axis=1)
-        origins = self.base._origins().cpu().numpy()
-        cache, rows = {}, []
-        for o in origins:
-            key = tuple(np.round(o[:2], 2))
-            if key not in cache:
-                keep = (np.abs(centre[:, :2] - o[:2]) < self.tile / 2).all(axis=1)
-                used, local = np.unique(faces[keep], return_inverse=True)
-                _, trees, rocks = split_scene(verts[used] - o, local.reshape(-1, 3))
-                cache[key] = ([(t[1][0], t[1][1], t[4]) for t in trees]
-                              + [(r[1][0], r[1][1], r[3]) for r in rocks])
-            rows.append(cache[key])
-        print(f"[COMPARE] obstacle maps for {len(cache)} distinct forest tiles")
-        out = np.zeros((len(rows), max(len(r) for r in rows), 3), np.float32)
-        out[..., :2] = 1e3
-        for i, r in enumerate(rows):
-            out[i, :len(r)] = r
-        return torch.from_numpy(out).to(self.base.device)
+        keep = (np.abs(verts[faces].mean(axis=1)[:, :2]) < self.tile / 2).all(axis=1)
+        used, faces = np.unique(faces[keep], return_inverse=True)
+        return verts[used], faces.reshape(-1, 3)
 
     def team(self):
-        b = self.base
+        b, mission = self.base, self.mission
         ugv, uav = b._ugv_local(), b._uav_local()
         yaw = torch.stack([u.data.heading_w for u in b.ugvs], 1)
         vel = torch.stack([u.data.root_lin_vel_w[:, :2] for u in b.ugvs], 1)
-        return self.classical.Team(ugv[..., :2], yaw, vel, uav[..., :2], b.map_heat, b.priority, b.cover,
-                                   b.fire.centers, self.trees, self.tile)
+        amr = slice(self.nu, None)
+        heat = b.maps.fused("heat", amr)
+        priority = mission.spread_priority(heat, b.fire.ever, b.fire.fuel, 0.1)
+        return self.classical.Team(ugv[..., :2], yaw, vel, uav[..., :2], heat, priority, b.cover, b.fire.centers,
+                                   b.maps.fused_occ(amr), self.tile, mission.smoke_sense(b.smoke, uav[..., :2],
+                                                                                        self.tile), b.wind)
+
+    def frame(self, k=0):
+        b = self.base
+        o = b._origins()[k]
+        return {
+            "t": np.float32(b._now()[k].item()),
+            "uav_pos": torch.stack([u.data.root_pos_w[k] - o for u in b.uavs]).cpu().numpy(),
+            "ugv_pos": torch.stack([u.data.root_pos_w[k] - o for u in b.ugvs]).cpu().numpy(),
+            "fire": b.fire.intensity[k].cpu().numpy().astype(np.float16),
+            "known": b.map_heat[k].cpu().numpy().astype(np.float16),
+            "cover": b.cover[k].cpu().numpy(),
+            "smoke": torch.log1p(b.smoke[k]).div(3.0).clamp(0, 1).cpu().numpy().astype(np.float16),
+            "occ": b.maps.fused_occ(slice(self.nu, None))[k].cpu().numpy(),
+            "links": b.maps.links[k].cpu().numpy(),
+        }
 
     def run(self, method, steps):
         torch.manual_seed(self.args.seed)
@@ -174,8 +190,9 @@ class IsaacBackend:
         obs, _ = self.env.reset()
         planner = None
         if method != "policy":
-            planner = self.classical.Planner(method, self.trees, self.tile, seed=self.args.seed)
-        rec = Recorder(self.base.num_envs, self.base.device)
+            planner = self.classical.Planner(method, self.tile, self.base.device, seed=self.args.seed)
+        rec, frames = Recorder(self.base.num_envs, self.base.device), []
+        first = self.env.possible_agents[0]
         for _ in range(steps):
             with torch.inference_mode():
                 if planner is None:
@@ -186,43 +203,84 @@ class IsaacBackend:
                     actions = {f"uav_{i}": uav[:, i] for i in range(self.nu)}
                     actions.update({f"ugv_{i}": ugv[:, i] for i in range(self.ng)})
                 obs, _, terminated, truncated, _ = self.env.step(actions)
-            first = self.env.possible_agents[0]
             finished = (terminated[first] | truncated[first]).view(-1).bool()
             final = self.base.final_metrics if finished.any() else None
-            rec.update(self.base.metrics(), finished, final)
-        return rec.result()
+            m = self.base.metrics()
+            rec.update(m, finished, final)
+            if not rec.done[0]:
+                frames.append(tag(self.frame(0), m))
+        return rec.result(), frames
 
 
 def labels(classical):
     return {"policy": "Learned MAPPO policy", **classical.METHODS}
 
 
+def save_replay(path, frames, mesh, centers, dt):
+    data = {k: np.stack([f[k] for f in frames]) for k in frames[0]}
+    np.savez_compressed(path, **data, verts=mesh[0], faces=mesh[1], fire_centers=centers, dt=dt)
+
+
+def collect_convergence(out, rows):
+    import plots
+
+    found = glob.glob(os.path.join("logs", "skrl", "**", "convergence.csv"), recursive=True)
+    if not found:
+        print("[COMPARE] no convergence.csv under logs/skrl, the convergence folder stays empty")
+        return
+    path = max(found, key=os.path.getmtime)
+    run = Path(path).parent
+    shutil.copy(path, out / "convergence.csv")
+    for f in glob.glob(str(run / "events.out.tfevents*")):
+        shutil.copy(f, out)
+    ckpts = sorted(glob.glob(str(run / "checkpoints" / "*.pt")), key=os.path.getmtime)
+    (out / "training_run.txt").write_text(f"run: {run}\ncheckpoints: {len(ckpts)}\n"
+                                          f"last: {ckpts[-1] if ckpts else '-'}\n")
+    plots.convergence(rows, out, path)
+
+
 def main():
     args = args_cli
     backend = KinematicBackend(args) if args.backend == "kinematic" else IsaacBackend(args)
     methods = args.methods or backend.methods()
-    out = Path(args.out or f"logs/compare/{time.strftime('%Y-%m-%d_%H-%M-%S')}_{args.backend}")
-    out.mkdir(parents=True, exist_ok=True)
-    results, timing = {}, {}
+    root = Path(args.results or f"logs/results/{time.strftime('%Y-%m-%d_%H-%M-%S')}_{args.backend}")
+    out, videos, conv = root / "comparison", root / "methods", root / "convergence"
+    for d in (out, videos / "replays", conv):
+        d.mkdir(parents=True, exist_ok=True)
+    results, timing, done = {}, {}, []
     for method in methods:
         start = time.time()
-        res = backend.run(method, args.steps)
+        try:
+            res, frames = backend.run(method, args.steps)
+        except Exception:
+            print(f"[COMPARE] {method} FAILED:\n{traceback.format_exc()}", flush=True)
+            continue
         timing[method] = time.time() - start
+        done.append(method)
         results.update({f"{method}/{k}": v for k, v in res.items()})
+        if frames:
+            save_replay(videos / "replays" / f"{method}.npz", frames, backend.mesh, backend.centers, backend.dt)
         f = res
         print(f"[COMPARE] {method:13s} {timing[method]:6.1f} s | spots reached "
               f"{f['final/zones_reached'].mean():.2f}/{f['final/zones'].mean():.2f}, all reached in "
               f"{100 * f['final/all_reached'].mean():.0f}% of forests, burned {f['final/burned'].mean():.0f} cells, "
               f"coverage {100 * f['final/coverage'].mean():.0f}%", flush=True)
+    if not done:
+        raise SystemExit("[COMPARE] every method failed")
     np.savez_compressed(out / "results.npz", **results)
-    meta = {"methods": methods, "labels": labels(backend.classical), "dt": backend.dt, "steps": args.steps,
+    meta = {"methods": done, "labels": labels(backend.classical), "dt": backend.dt, "steps": args.steps,
             "num_envs": args.num_envs, "seed": args.seed, "backend": backend.label, "wall_s": timing,
             "checkpoint": getattr(backend, "checkpoint", None)}
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
-    print(f"[COMPARE] results -> {out}")
     import plots
 
-    plots.make(out)
+    rows = plots.make(out)
+    collect_convergence(conv, rows)
+    if not args.no_videos:
+        import method_videos
+
+        method_videos.make(videos, done, meta["labels"])
+    print(f"[COMPARE] results -> {root}")
 
 
 if __name__ == "__main__":

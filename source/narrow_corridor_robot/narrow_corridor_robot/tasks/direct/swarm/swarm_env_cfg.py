@@ -26,7 +26,9 @@ MAP_POOL = 8
 SECTIONS = 4
 START_XY = (-16.0, 0.0)
 LIDAR_RAYS = 36
+LIDAR_SCAN = 180
 THERMAL_RAYS = 25
+SENSE = 6
 ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 
 
@@ -90,7 +92,8 @@ def _lidar_cfg(i: int) -> RayCasterCfg:
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 0.1)),
         ray_alignment="yaw",
         pattern_cfg=patterns.LidarPatternCfg(
-            channels=1, vertical_fov_range=(0.0, 0.0), horizontal_fov_range=(-180.0, 180.0), horizontal_res=10.0
+            channels=1, vertical_fov_range=(0.0, 0.0), horizontal_fov_range=(-180.0, 180.0),
+            horizontal_res=360.0 / LIDAR_SCAN
         ),
         max_distance=10.0,
         update_period=0.1,
@@ -105,8 +108,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     possible_agents = [*UAV_NAMES, *UGV_NAMES]
     action_spaces = {n: 2 for n in possible_agents}
     observation_spaces = {
-        **{n: 6 + THERMAL_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) for n in UAV_NAMES},
-        **{n: 6 + LIDAR_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) for n in UGV_NAMES},
+        **{n: 6 + THERMAL_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) + SENSE for n in UAV_NAMES},
+        **{n: 6 + LIDAR_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) + SENSE for n in UGV_NAMES},
     }
     state_space = -1
 
@@ -177,6 +180,14 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     collision_dist = 0.2
     ugv_pair_dist = 0.3
 
+    occ_cell = 0.5
+    comm_range_air = 60.0
+    comm_range_air_ground = 30.0
+    comm_range_ground = 15.0
+    comm_loss = 0.05
+    wind_speed_range = (0.5, 2.0)
+    smoke_tau = 15.0
+
     rew_suppress = 5.0
     rew_detect = 0.5
     rew_approach = -0.03
@@ -186,6 +197,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     rew_time = -0.01
     rew_fire_out = 20.0
     rew_reach = 10.0
+    rew_smoke = 0.5
     rew_out_of_bounds = -10.0
 
     show_fire: bool = False

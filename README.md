@@ -32,6 +32,7 @@ wildfire_swarm/
 │   └── play.py                       # rollout (trained or random), optional --record replay.npz
 ├── scripts/eval/
 │   ├── compare.py                    # learned policy vs classical navigation, same forests and fires
+│   ├── method_videos.py              # one map video per method, plus a side-by-side mosaic
 │   ├── plots.py                      # graphs: time vs coverage, spots reached, time to reach all, convergence
 │   └── kinematic_sim.py              # small 2D stand-in for the simulator, for local checks only
 ├── scripts/fire_service.py           # fire service process: heat flux, costmap, smoke, robot heat dose
@@ -46,7 +47,8 @@ wildfire_swarm/
 │       ├── swarm_env.py              # multi-agent env: control, sensing, fire, rewards, resets
 │       ├── forest.py                 # LARIAD-style forest tile (hilly ground, trees, rocks)
 │       ├── fire.py                   # fire spread / suppression grid, one per env, on the GPU
-│       ├── mission.py                # LiDAR ranges, thermal readings, shared map, fire priority
+│       ├── mission.py                # LiDAR, thermal readings, smoke and wind, fire priority
+│       ├── consensus.py              # per-robot heat / smoke / occupancy maps merged over radio links
 │       ├── classical.py              # classical multi-robot navigation baselines (no learning)
 │       └── agents/                   # skrl MAPPO / IPPO configs
 ├── tests/                            # local unit tests (no simulator needed)
@@ -60,8 +62,8 @@ wildfire_swarm/
 | Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude at 10, 11 or 12 m | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
 | Action (2) | horizontal velocity, up to 4 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
-| Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view) | 36-ray 2D LiDAR, 10 m range |
-| Observation | position, velocity, 25 thermal readings, 8 x 8 shared map, 4 x 4 coverage map, the other UAVs' positions | position, velocity, heading, 36 ranges, 8 x 8 shared map, 4 x 4 coverage map, the other ground robots' positions |
+| Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view), smoke | 180-ray 2D LiDAR (pooled to 36 in the observation), 10 m range, smoke |
+| Observation | position, velocity, 25 thermal readings, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions | position, velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions |
 
 - **Forest:** each environment sits on a 40 x 40 m tile built the way the LARIAD Offroad-Nav terrain
   generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 280-400 trees per tile, trunks at
@@ -84,7 +86,15 @@ wildfire_swarm/
   stands), flame height (Heskestad), radiant heat flux (30 % radiant fraction, point-source falloff),
   a 0-100 costmap (0-83 kW/m², averaged over about 60 updates, as in the paper), smoke carried by the
   wind, and each robot's heat dose (flux integrated over time). Training still uses the GPU fire grid.
-- **Shared map:** all three UAVs' thermal readings and what the ground robots see within 3 m.
+- **Smoke and wind:** each environment draws a wind of 0.5-2 m/s from a random direction. Burning
+  cells emit smoke, which the wind carries, spreads a little and fades (15 s). Every robot reads the
+  smoke where it is and its gradient. UAVs are rewarded for reaching smoke over fire nobody has mapped
+  yet, so following the plume upwind leads them to new fires.
+- **Consensus maps:** every robot keeps its own heat map, smoke map (each cell stamped with the time
+  it was seen) and a 0.5 m occupancy map built from its LiDAR hits. Robots in radio range swap maps
+  each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground 15 m, 5 % of messages lost): heat and smoke
+  keep the newest reading, occupancy merges. News travels one hop per step, so a robot out of range
+  plans on an old map. Each robot observes its own map, not the team's.
 - **Fire priority:** each burning cell the team has mapped gets a priority of its heat x (0.25 + the
   share of its four neighbours that are unburned forest with fuel). Cells on the edge of the fire, where
   it will spread next, rank highest. The 8 x 8 priority map is part of every robot's observation.
@@ -101,13 +111,15 @@ wildfire_swarm/
   -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
 - **Episode end:** the fire is out, or a robot leaves its tile or flips, or 90 s pass.
 - **Training stops when it converges:** every 240 steps `train.py` compares the mean episode return
-  with the best so far. After 6 checks in a row without a 2 % gain (and at least 1500 steps), it saves
+  with the best so far. After 8 checks in a row without a 2 % gain (and at least 3000 steps), it saves
   a checkpoint and stops (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Each
   finished batch of episodes is written to `convergence.csv` in the run folder (return, spots reached,
   time to reach all, burned cells, ...).
 - **Classical baselines:** `classical.py` drives the same robots without learning. All methods share
   one task allocation: targets are the peaks of the priority map, and each ground robot is assigned
-  one, greedily by priority / (distance + 2), spreading robots over the targets. The UAVs sweep the
+  one, greedily by priority / (distance + 2), spreading robots over the targets. They plan on the
+  ground robots' merged heat and occupancy maps, not the true forest, so trees nobody has scanned are
+  unknown. The UAVs climb the smoke gradient (and upwind) until they find fire, otherwise they sweep the
   sections nobody has reached. The methods differ in how the ground robots move to their target:
 
   | Method | Family |
@@ -134,17 +146,34 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ./install.sh render   # once: both containers + robot models to /scratch/$USER/ncr_work (CPU job)
 ./train.sh smoke      # ~10 min: random actions, checks the robots and forest load
 ./train.sh preview    # see the terrain before training: random actions, rendered on an L40S
-./train.sh            # MAPPO training (stops when it converges), then the policy vs classical comparison
-./train.sh video      # record the trained policy, then render it on an L40S
+./train.sh            # train, compare with the classical methods, record and render: three chained jobs
 ```
 
-The comparison graphs are written to `logs/compare/<date>_isaac/`. The rendered video is written to `logs/replay/swarm.mp4` and the live map video to `logs/replay/map.mp4`.
-Copy them to your laptop with:
+`./train.sh` submits training, then the evaluation (runs even if training hits its time cap, using the
+newest checkpoint), then the L40S render. Everything lands in one folder:
+
+```
+logs/results/<date>/
+├── swarm.mp4             # the trained policy in forest 0, path-traced (900 steps = 90 s)
+├── map.mp4               # the same run as a live map: fire, smoke, maps, radio links, robot paths
+├── replay.npz            # what both videos are made from
+├── comparison/           # graphs: coverage vs time, spots reached, time to reach all; results.npz
+├── methods/
+│   ├── all_methods.mp4   # every method side by side on the same forest and fire
+│   ├── <method>.mp4      # one map video per method (policy and each classical planner)
+│   └── replays/          # their recordings
+└── convergence/          # convergence.csv, return / spots curves, TensorBoard events
+```
+
+Copy it to your laptop with:
 
 ```bash
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/swarm.mp4 .
-scp at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/replay/map.mp4 .
+scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/results/<date> .
 ```
+
+`swarm.mp4` replays the newest checkpoint in forest 0 with the fire, flames and smoke rebuilt from the
+recording; the robots move exactly as the policy drove them in training's simulator.
+`./train.sh train` trains only; `./train.sh evaluate` and `./train.sh render` run the later steps alone.
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 
@@ -170,5 +199,5 @@ Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight
 
 ```bash
 python -m pytest -q      # forest, fire, sensing/map and classical planners; needs numpy, torch, trimesh
-python scripts/eval/compare.py --backend kinematic --num_envs 16   # classical methods on a 2D stand-in
+python scripts/eval/compare.py --backend kinematic --num_envs 6 --results out   # 2D stand-in, graphs and videos
 ```
