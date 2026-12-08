@@ -22,6 +22,8 @@ parser.add_argument("--results", type=str, default=None, help="Results folder (d
 parser.add_argument("--no_videos", action="store_true", help="Skip the per-method map videos.")
 parser.add_argument("--no_post", action="store_true", help="Only run the methods; graphs and videos come later.")
 parser.add_argument("--post_only", action="store_true", help="Graphs and videos from a finished run, no simulator.")
+parser.add_argument("--budget_min", type=float, default=95.0, help="Start no method that would end past this.")
+parser.add_argument("--redo", action="store_true", help="Run methods again even if this folder already has them.")
 parser.add_argument("--task", type=str, default="Isaac-NCR-Swarm-Direct-v0")
 parser.add_argument("--algorithm", type=str, default="MAPPO", choices=["IPPO", "MAPPO"])
 CURVES = ("coverage", "zones", "zones_reached", "all_reached", "burning", "burned", "fire_out", "collisions")
@@ -242,8 +244,29 @@ def collect_convergence(out, rows):
     plots.convergence(rows, out, path)
 
 
+def merge(out, order):
+    runs = out / "runs"
+    found = {p.stem for p in runs.glob("*.json")}
+    done = [m for m in order if m in found] + sorted(found - set(order))
+    if not done:
+        return []
+    results, meta = {}, None
+    for m in done:
+        info = json.loads((runs / f"{m}.json").read_text())
+        meta = meta or {**info, "methods": [], "wall_s": {}}
+        meta["methods"].append(m)
+        meta["wall_s"][m] = info["wall_s"]
+        with np.load(runs / f"{m}.npz") as res:
+            results.update({f"{m}/{k}": res[k] for k in res.files})
+    np.savez_compressed(out / "results.npz", **results)
+    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+    return done
+
+
 def post(root, no_videos=False):
     out, videos = root / "comparison", root / "methods"
+    if (out / "runs").is_dir():
+        merge(out, json.loads((out / "meta.json").read_text())["methods"] if (out / "meta.json").exists() else [])
     meta = json.loads((out / "meta.json").read_text())
     import plots
 
@@ -266,31 +289,46 @@ def main():
     out, videos, conv = root / "comparison", root / "methods", root / "convergence"
     for d in (out, videos / "replays", conv):
         d.mkdir(parents=True, exist_ok=True)
-    results, timing, done = {}, {}, []
+    runs = out / "runs"
+    runs.mkdir(exist_ok=True)
+    order = ["policy", *backend.classical.METHODS]
+    begin, slowest = time.time(), 0.0
     for method in methods:
+        if not args.redo and (runs / f"{method}.json").exists():
+            print(f"[COMPARE] {method} already in {runs}, skipped", flush=True)
+            continue
+        left = args.budget_min * 60 - (time.time() - begin)
+        if slowest and left < 1.2 * slowest:
+            print(f"[COMPARE] {left / 60:.0f} min left, not enough for {method} (slowest so far "
+                  f"{slowest / 60:.0f} min); the next evaluate job picks it up", flush=True)
+            break
         start = time.time()
         try:
             res, frames = backend.run(method, args.steps)
         except Exception:
             print(f"[COMPARE] {method} FAILED:\n{traceback.format_exc()}", flush=True)
             continue
-        timing[method] = time.time() - start
-        done.append(method)
-        results.update({f"{method}/{k}": v for k, v in res.items()})
+        wall = time.time() - start
+        slowest = max(slowest, wall)
+        np.savez_compressed(runs / f"{method}.npz", **res)
+        info = {"labels": labels(backend.classical), "dt": backend.dt, "steps": args.steps,
+                "num_envs": args.num_envs, "seed": args.seed, "backend": backend.label, "wall_s": wall,
+                "checkpoint": getattr(backend, "checkpoint", None)}
+        (runs / f"{method}.json").write_text(json.dumps(info, indent=2))
+        merge(out, order)
         if frames:
             save_replay(videos / "replays" / f"{method}.npz", frames, backend.mesh, backend.centers, backend.dt)
         f = res
-        print(f"[COMPARE] {method:13s} {timing[method]:6.1f} s | spots reached "
+        print(f"[COMPARE] {method:13s} {wall:6.1f} s | spots reached "
               f"{f['final/zones_reached'].mean():.2f}/{f['final/zones'].mean():.2f}, all reached in "
               f"{100 * f['final/all_reached'].mean():.0f}% of forests, burned {f['final/burned'].mean():.0f} cells, "
               f"coverage {100 * f['final/coverage'].mean():.0f}%", flush=True)
+    done = merge(out, order)
     if not done:
         raise SystemExit("[COMPARE] every method failed")
-    np.savez_compressed(out / "results.npz", **results)
-    meta = {"methods": done, "labels": labels(backend.classical), "dt": backend.dt, "steps": args.steps,
-            "num_envs": args.num_envs, "seed": args.seed, "backend": backend.label, "wall_s": timing,
-            "checkpoint": getattr(backend, "checkpoint", None)}
-    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+    missing = [m for m in methods if m not in done]
+    print(f"[COMPARE] done: {', '.join(done)}" + (f"; still to run: {', '.join(missing)}" if missing else ""),
+          flush=True)
     if args.no_post:
         print(f"[COMPARE] runs saved to {root}; graphs and videos come from the CPU job")
         return

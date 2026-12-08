@@ -110,21 +110,26 @@ elif [ "$MODE" = "record" ]; then
   sim scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
     --record "$RESULTS/replay.npz" --headless $TRAIN_ARGS
 elif [ "$MODE" = "compare" ] || [ "$MODE" = "evaluate" ]; then
-  sim scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" --no_post $TRAIN_ARGS
-  if [ "$MODE" = "evaluate" ]; then
+  if [ "$MODE" = "evaluate" ] && [ ! -f "$RESULTS/replay.npz" ]; then
     sim scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
-      --record "$RESULTS/replay.npz" --headless
+      --record "$RESULTS/replay.npz" --headless || echo "Policy recording failed; comparing anyway" >&2
+  fi
+  DONE=$(ls "$RESULTS"/comparison/runs/*.json 2>/dev/null | wc -l)
+  if [ "$DONE" -ge 9 ]; then
+    echo "All 9 methods already compared in $RESULTS; nothing to do"
+  else
+    sim scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" --no_post $TRAIN_ARGS
   fi
 elif [ "$MODE" = "render" ]; then
-  REPLAY="$RESULTS/replay.npz"
-  [ -f "$REPLAY" ] || REPLAY=logs/replay/replay.npz
-  sim scripts/render/render_replay.py --replay "$REPLAY" --out "$RESULTS/swarm.mp4"
+  [ -f "$RESULTS/replay.npz" ] || { echo "No $RESULTS/replay.npz to render" >&2; exit 1; }
+  sim scripts/render/render_replay.py --replay "$RESULTS/replay.npz" --out "$RESULTS/swarm.mp4"
 else
   sim scripts/skrl/train.py --task "$TASK" --algorithm MAPPO --headless $TRAIN_ARGS
 fi
 '
 
-cp "${CACHE_ROOT}"/kit-data/Kit/Isaac-Sim/*/*.py.txt "${PROJECT_DIR}/logs/" 2>/dev/null   && echo "Isaac Sim crash traces copied to logs/*.py.txt" >&2 || true
+cp "${CACHE_ROOT}"/kit-data/Kit/Isaac-Sim/*/*.py.txt "${PROJECT_DIR}/logs/" 2>/dev/null \
+  && echo "Isaac Sim crash traces copied to logs/*.py.txt" >&2 || true
 rm -rf "${CACHE_ROOT}"
 kill $GPU_LOG 2>/dev/null || true
 awk -F', ' 'NR > 1 { gsub(/ %/, "", $2); s += $2; n++ } END { if (n) printf "Mean GPU use %.0f %% over %d min\n", s / n, n }' \

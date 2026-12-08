@@ -149,9 +149,11 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ./train.sh            # train, compare with the classical methods, record and render: three chained jobs
 ```
 
-`./train.sh` submits training, then the evaluation (runs even if training hits its time cap, using the
-newest checkpoint), then the L40S render, then a CPU job that draws the graphs and videos. Everything
-lands in one folder:
+`./train.sh` submits training, then up to three evaluation jobs (they run even if training hits its
+time cap, using the newest checkpoint), then the L40S render, then a CPU job that draws the graphs and
+videos. Each evaluation job records the policy once, then compares methods until 95 min have passed,
+saving each method as it finishes; the next job carries on with the rest, and a job with nothing left
+exits at once. Everything lands in one folder:
 
 ```
 logs/results/<date>/

@@ -112,9 +112,11 @@ Lower `--max_iterations`, or watch the reward curve first:
 tensorboard --logdir logs/skrl/ncr_swarm
 ```
 
-## 3b. Compare with classical navigation (one GPU, about 1-2 h)
+## 3b. Compare with classical navigation (up to three 2 h GPU jobs)
 
-Runs after training as part of `./train.sh` (the `evaluate` job); to run it again by hand:
+Runs after training as part of `./train.sh` (the `evaluate` jobs). Each method is saved to
+`comparison/runs/` as soon as it finishes, and a job starts no method it cannot finish within 95 min,
+so a time-out never loses finished methods; the next job skips them. To run it again by hand:
 
 ```bash
 ./train.sh evaluate                                 # comparison and a 90 s policy recording (GPU)
@@ -223,7 +225,7 @@ file and choose **Download…**.
 | `No such file ... isaac-lab_2.3.2.sif` | run `./install.sh` first (or again, if scratch was purged) |
 | `CANCELLED` with low GPU use, or an HPC warning email | Torch cancels GPU jobs under 50 % use; check `logs/gpu_<id>.csv`. Keep CPU work (plots, videos, encoding) in `post.slurm`, and raise `--num_envs` |
 | Graphs or videos missing after a run | run the CPU job again: `./train.sh post logs/results/<date>` |
-| Evaluate failed but training finished | `./train.sh resume logs/results/<date>` reruns evaluate, render and the CPU job on that run's newest checkpoint |
+| Evaluate failed or timed out but training finished | `./train.sh resume logs/results/<date>` runs the methods still missing, then render and the CPU job |
 | `Segmentation fault` within seconds of Isaac Sim starting (`appState = 'startup'`) | an occasional startup crash; every job now retries once when Isaac Sim dies in its first 3 min, and copies the crash trace to `logs/*.py.txt` |
 | `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |

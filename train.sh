@@ -3,6 +3,22 @@
 mkdir -p logs
 SUBMIT=(sbatch --job-name="ncr_${USER}" --mail-user="${USER}@nyu.edu")
 read -r -a RENDER <<< "${RENDER_OPTS:---gres=gpu:l40s:1 --mem=32GB --time=02:00:00}"
+
+evaluate_chain() {
+  local run="$1" dep="$2" ids=() id render
+  local export=(--export="ALL,RESULTS=$run")
+  for _ in 1 2 3; do
+    id=$("${SUBMIT[@]}" "${export[@]}" --parsable ${dep:+--dependency=afterany:$dep} train.slurm evaluate)
+    dep="${id%%;*}"
+    ids+=("$dep")
+  done
+  id=$("${SUBMIT[@]}" "${export[@]}" --parsable "${RENDER[@]}" --dependency=afterany:"$dep" train.slurm render)
+  render="${id%%;*}"
+  id=$("${SUBMIT[@]}" "${export[@]}" --parsable --dependency=afterany:"$render" post.slurm)
+  echo "Submitted evaluate ${ids[*]} -> render $render -> graphs and videos (CPU) ${id%%;*}"
+  echo "Everything lands in $run"
+}
+
 case "${1:-}" in
   video|preview)
     STEP=record
@@ -19,11 +35,7 @@ case "${1:-}" in
     ;;
   resume)
     [ -d "${2:-}" ] || { echo "Usage: ./train.sh resume logs/results/<date>" >&2; exit 1; }
-    EXPORT=(--export="ALL,RESULTS=$2")
-    E=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable train.slurm evaluate)
-    R=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable "${RENDER[@]}" --dependency=afterok:"${E%%;*}" train.slurm render)
-    P=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --dependency=afterany:"${R%%;*}" post.slurm)
-    echo "Submitted evaluate ${E%%;*} -> render ${R%%;*} -> graphs and videos (CPU) ${P%%;*}; results in $2"
+    evaluate_chain "$2" ""
     ;;
   post|encode)
     [ -n "${2:-}" ] || { echo "Usage: ./train.sh post logs/results/<date>" >&2; exit 1; }
@@ -36,15 +48,9 @@ case "${1:-}" in
     [ "${1:-}" = "all" ] && shift
     RUN="logs/results/$(date +%Y-%m-%d_%H-%M-%S)"
     mkdir -p "$RUN"
-    EXPORT=(--export="ALL,RESULTS=$RUN")
-    T=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable train.slurm train "$@")
-    E=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --time=02:00:00 --dependency=afterany:"${T%%;*}" \
-      train.slurm evaluate)
-    R=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable "${RENDER[@]}" --dependency=afterok:"${E%%;*}" \
-      train.slurm render)
-    P=$("${SUBMIT[@]}" "${EXPORT[@]}" --parsable --dependency=afterany:"${R%%;*}" post.slurm)
-    echo "Submitted train ${T%%;*} -> evaluate ${E%%;*} -> render ${R%%;*} -> graphs and videos (CPU) ${P%%;*}"
-    echo "Everything lands in $RUN"
+    T=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable train.slurm train "$@")
+    echo "Submitted train ${T%%;*}"
+    evaluate_chain "$RUN" "${T%%;*}"
     ;;
   train)
     shift
