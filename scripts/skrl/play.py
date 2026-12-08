@@ -96,7 +96,7 @@ def main(env_cfg, experiment_cfg: dict):
     for _ in range(args_cli.steps):
         if not simulation_app.is_running():
             break
-        with torch.inference_mode():
+        with torch.no_grad():
             if runner is None:
                 actions = {a: 2 * torch.rand(env.num_envs, env.action_spaces[a].shape[0], device=env.device) - 1
                            for a in agents}

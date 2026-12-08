@@ -199,7 +199,7 @@ class IsaacBackend:
         rec, frames = Recorder(self.base.num_envs, self.base.device), []
         first = self.env.possible_agents[0]
         for _ in range(steps):
-            with torch.inference_mode():
+            with torch.no_grad():
                 if planner is None:
                     out = self.runner.agent.act(obs, timestep=0, timesteps=0)
                     actions = {a: out[-1][a].get("mean_actions", out[0][a]) for a in self.env.possible_agents}

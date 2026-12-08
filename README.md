@@ -105,11 +105,12 @@ wildfire_swarm/
   once any robot has been in it.
 - **Suppression:** a ground robot moving slower than 0.15 m/s reduces fire within 3 m by 0.5
   intensity per second.
-- **Team reward:** fire suppressed, new hotspots found, distance from each known hotspot to its
-  nearest robot (weighted by priority), +10 for each fire zone reached (scaled from 0.5x to 1x by how
+- **Team reward:** fire suppressed, new hotspots found, +0.5 per metre the ground robots close on the
+  known hotspots (weighted by priority), +10 for each fire zone reached (scaled from 0.5x to 1x by how
   high its priority ranks), +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
   -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
-- **Episode end:** the fire is out, or a robot leaves its tile or flips, or 90 s pass.
+  Progress terms reward a change, not a standing distance, so ending the episode early never pays.
+- **Episode end:** the fire is out, or a robot leaves its tile or flips (-100), or 90 s pass.
 - **Training stops when it converges:** every 240 steps `train.py` compares the mean episode return
   with the best so far. After 8 checks in a row without a 2 % gain (and at least 3000 steps), it saves
   a checkpoint and stops (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Each

@@ -43,7 +43,8 @@ class SwarmEnv(DirectMARLEnv):
         self.exposed = torch.zeros_like(self.fire.intensity)
         self.wind = torch.zeros(E, 2, device=dev)
         self.known_ever = torch.zeros(E, n, n, dtype=torch.bool, device=dev)
-        self.smoke_phi = torch.zeros(E, device=dev)
+        self.smoke_phi = torch.full((E,), float("nan"), device=dev)
+        self.reach_phi = torch.full((E,), float("nan"), device=dev)
         air = torch.arange(ROBOTS, device=dev) < NUM_UAV
         self.comm_ranges = torch.where(air[:, None] & air[None], cfg.comm_range_air,
                                        torch.where(air[:, None] | air[None], cfg.comm_range_air_ground,
@@ -175,12 +176,15 @@ class SwarmEnv(DirectMARLEnv):
         t["new_hot"] = (hot & ~self.known_ever).flatten(1).sum(1).float()
         self.known_ever |= hot
         phi = torch.log1p(mission.sample_field(self.unmapped_smoke, uav[..., :2], TILE).clamp(min=0)).sum(1)
-        t["smoke"] = phi - self.smoke_phi
+        t["smoke"] = torch.nan_to_num(phi - self.smoke_phi)
         self.smoke_phi = phi
 
         self.exposed = mission.exposure(self.fire.ever, self.fire.fuel)
         self.priority = mission.spread_priority(self.map_heat, self.fire.ever, self.fire.fuel, HOT, self.exposed)
-        t["approach"] = mission.fire_reach(self.map_heat, self.fire.centers, ugv[..., :2], HOT, self.priority)
+        dist = mission.fire_reach(self.map_heat, self.fire.centers, ugv[..., :2], HOT, self.priority)
+        dist = torch.where((self.map_heat > HOT).flatten(1).any(1), dist, torch.full_like(dist, float("nan")))
+        t["approach"] = torch.nan_to_num(self.reach_phi - dist).clamp(-0.2, 0.2)
+        self.reach_phi = dist
         now = self._now()
         active = torch.isfinite(self.zone_t0)
         near = (ugv[:, None, :, :2] - self.zone_xy[:, :, None]).norm(dim=-1).min(dim=-1).values < c.reach_radius
@@ -336,7 +340,8 @@ class SwarmEnv(DirectMARLEnv):
         self.smoke[env_ids] = 0.0
         self.unmapped_smoke[env_ids] = 0.0
         self.known_ever[env_ids] = False
-        self.smoke_phi[env_ids] = 0.0
+        self.smoke_phi[env_ids] = float("nan")
+        self.reach_phi[env_ids] = float("nan")
         lo, hi = self.cfg.wind_speed_range
         heading = torch.rand(k, device=self.device) * 2 * torch.pi
         speed = lo + (hi - lo) * torch.rand(k, device=self.device)

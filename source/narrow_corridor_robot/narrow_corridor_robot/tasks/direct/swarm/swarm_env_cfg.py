@@ -190,7 +190,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
 
     rew_suppress = 5.0
     rew_detect = 0.5
-    rew_approach = -0.03
+    rew_approach = 0.5
     rew_collision = -2.0
     rew_cover = 1.0
     rew_burn = -0.05
@@ -198,7 +198,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     rew_fire_out = 20.0
     rew_reach = 10.0
     rew_smoke = 0.5
-    rew_out_of_bounds = -10.0
+    rew_out_of_bounds = -100.0
 
     show_fire: bool = False
     fire_markers: VisualizationMarkersCfg = VisualizationMarkersCfg(
