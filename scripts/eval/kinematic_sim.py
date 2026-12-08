@@ -24,17 +24,33 @@ consensus = load("consensus", SWARM / "consensus.py")
 classical = load("classical", SWARM / "classical.py")
 
 
-def mission_start():
+def env_cfg():
     import ast
 
     tree = ast.parse((SWARM / "swarm_env_cfg.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "START_XY":
-            return tuple(ast.literal_eval(node.value))
-    return (0.0, 0.0)
+    body = list(tree.body)
+    body += [n for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SwarmEnvCfg" for n in c.body]
+    out = {}
+    for node in body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if isinstance(node.value, ast.Name) and node.value.id in out:
+                out[node.targets[0].id] = out[node.value.id]
+                continue
+            try:
+                out[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                pass
+    return out
 
 
-def forest(num_envs, seed, tile=40.0):
+CFG = env_cfg()
+
+
+def mission_start():
+    return tuple(CFG["START_XY"])
+
+
+def forest(num_envs, seed, tile=CFG["TILE"]):
     forest_mod = load("forest", SWARM / "forest.py")
     atlas = load("atlas", ROOT / "scripts/terrain_atlas.py")
     cfg = atlas.terrain_cfg()
@@ -63,24 +79,28 @@ def forest(num_envs, seed, tile=40.0):
     return torch.from_numpy(out), mesh
 
 
-def forest_trees(num_envs, seed, tile=40.0):
+def forest_trees(num_envs, seed, tile=CFG["TILE"]):
     return forest(num_envs, seed, tile)[0]
 
 
 class KinematicSwarm:
-    def __init__(self, trees, tile=40.0, n_uav=3, n_ugv=6, dt=0.1, device="cpu"):
+    def __init__(self, trees, tile=CFG["TILE"], n_uav=3, n_ugv=6, dt=0.1, device="cpu"):
         self.trees, self.tile, self.dt, self.device = trees.to(device), tile, dt, device
         self.E, self.nu, self.ng = trees.shape[0], n_uav, n_ugv
         self.R = n_uav + n_ugv
         self.start = torch.tensor(mission_start(), device=device)
         self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=0.05)
-        self.c = dict(num_ignitions=4, ignition_min_radius=9.0, new_zone_prob=0.02, max_zones=8, reach_radius=4.0,
-                      priority_radius=5.0, suppress_radius=3.0, suppress_rate=0.5, dwell_speed=0.15, sections=4,
-                      footprint=6.0, lidar_rays=180, lidar_range=10.0, comm_loss=0.05, wind=(0.5, 2.0),
-                      smoke_tau=15.0, uav_alt=10.0)
+        keys = ("num_ignitions", "ignition_min_radius", "new_zone_prob", "max_zones", "reach_radius",
+                "priority_radius", "suppress_radius", "suppress_rate", "dwell_speed", "comm_loss", "smoke_tau",
+                "uav_max_speed")
+        self.c = {k: CFG[k] for k in keys}
+        self.c.update(sections=CFG["SECTIONS"], footprint=4.0, lidar_rays=CFG["LIDAR_SCAN"], lidar_range=10.0,
+                      wind=CFG["wind_speed_range"], uav_alt=10.0)
         self.maps = consensus.ConsensusMaps(self.E, self.R, self.fire.n, tile, classical.GRID, device)
         air = torch.arange(self.R, device=device) < n_uav
-        self.ranges = torch.where(air[:, None] & air[None], 60.0, torch.where(air[:, None] | air[None], 30.0, 15.0))
+        self.ranges = torch.where(air[:, None] & air[None], CFG["comm_range_air"],
+                                  torch.where(air[:, None] | air[None], CFG["comm_range_air_ground"],
+                                              CFG["comm_range_ground"]))
         self.near = mission.disk_offsets(self.c["suppress_radius"], 1.0, device)
         f = int(self.c["footprint"])
         k = torch.arange(-f, f + 1, device=device)
@@ -176,7 +196,8 @@ class KinematicSwarm:
         new = torch.where(hit.unsqueeze(-1), self.ugv_xy, new)
         self.ugv_vel = (new - self.ugv_xy) / dt
         self.ugv_xy = new
-        self.uav_xy = (self.uav_xy + uav_act.clamp(-1, 1) * 4.0 * dt).clamp(-self.tile / 2 + 0.5, self.tile / 2 - 0.5)
+        step = uav_act.clamp(-1, 1) * self.c["uav_max_speed"] * dt
+        self.uav_xy = (self.uav_xy + step).clamp(-self.tile / 2 + 0.5, self.tile / 2 - 0.5)
         self.t += dt
 
         spawn = (self.fire.draw(self.E) < c["new_zone_prob"] * dt) & (self.zones < c["max_zones"])

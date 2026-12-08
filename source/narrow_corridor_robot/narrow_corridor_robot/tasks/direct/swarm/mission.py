@@ -10,6 +10,10 @@ def lidar_ranges(hits_w: torch.Tensor, pos_w: torch.Tensor, max_dist: float) -> 
     return torch.nan_to_num(d, nan=max_dist, posinf=max_dist).clamp(max=max_dist)
 
 
+def solid_hits(low: torch.Tensor, high: torch.Tensor, tol: float) -> torch.Tensor:
+    return (high - low).abs() < tol
+
+
 def thermal_readings(fire, hits_w: torch.Tensor, origins: torch.Tensor, ground_z_max: float = 0.5):
     local = hits_w - origins.unsqueeze(1)
     ground = torch.isfinite(local).all(-1) & (local[..., 2] < ground_z_max)

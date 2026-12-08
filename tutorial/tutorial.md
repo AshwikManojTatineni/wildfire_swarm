@@ -187,7 +187,7 @@ This submits two jobs; the second starts only if the first succeeds:
    by the fire service's flame height, and orange lights light the trees around each fire zone. If the
    Flow extension or its fire preset is missing in the container, the log says so and burning cells show
    as glowing orange blocks instead. The robots are hidden under the canopy, so each one is drawn as a
-   pulsing signal marker with its name (yellow: UAV, cyan: AMR). The tile is mirrored into a 16 m ring
+   pulsing signal marker with its name (yellow: UAV, cyan: AMR). The tile is mirrored into a 12 m ring
    around it and the camera stays over the forest, so the frame never shows the empty space past the
    tile edge. The frames are encoded to mp4 at the end.
 

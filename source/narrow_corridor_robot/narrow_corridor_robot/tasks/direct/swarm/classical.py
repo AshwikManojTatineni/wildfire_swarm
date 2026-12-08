@@ -43,7 +43,7 @@ class Team:
 class Limits:
     ugv_speed: float = 1.0
     ugv_yaw_rate: float = 2.0
-    uav_speed: float = 4.0
+    uav_speed: float = 2.0
 
 
 def occupancy(trees: torch.Tensor, tile: float) -> torch.Tensor:

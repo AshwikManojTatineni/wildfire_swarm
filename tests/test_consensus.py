@@ -99,3 +99,9 @@ def test_mirrored_ground_matches_heights_at_the_seam():
     assert len(seam) == 0
     items = scene.surround_items([("tree", np.array([0.9, 0.0]), 1.0)], 1.0, 2.0)
     assert len(items) == 9 and any(np.allclose(i[1], [1.1, 0.0]) for i in items)
+
+
+def test_hillside_is_not_a_wall_but_a_trunk_is():
+    low = torch.tensor([[1.0, 2.0, 10.0]])
+    high = torch.tensor([[3.5, 2.1, 10.0]])
+    assert mission.solid_hits(low, high, 0.25).tolist() == [[False, True, True]]

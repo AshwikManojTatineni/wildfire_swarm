@@ -61,23 +61,23 @@ wildfire_swarm/
 | --- | --- | --- |
 | Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude at 10, 11 or 12 m | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
-| Action (2) | horizontal velocity, up to 4 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
-| Sensor | 5 x 5 downward thermal rays over 12 x 12 m (trunks block the view), smoke | 180-ray 2D LiDAR (pooled to 36 in the observation), 10 m range, smoke |
+| Action (2) | horizontal velocity, up to 2 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
+| Sensor | 5 x 5 downward thermal rays over 8 x 8 m (trunks block the view), smoke | two 180-ray 2D LiDARs at 0.1 m and 0.3 m (pooled to 36 in the observation), 10 m range, smoke |
 | Observation | position, velocity, 25 thermal readings, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions | position, velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions |
 
-- **Forest:** each environment sits on a 40 x 40 m tile built the way the LARIAD Offroad-Nav terrain
-  generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 280-400 trees per tile, trunks at
+- **Forest:** each environment sits on a 20 x 20 m tile built the way the LARIAD Offroad-Nav terrain
+  generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 60-100 trees per tile, trunks at
   least 0.6 m apart so the Jetbots can still pass), and 1-3 rocks per 100 m². The middle 3 m is a flat
-  clearing at the west edge of the tile (16 m left of centre), where the team starts. The hills use LARIAD's default noise (6 octaves,
-  persistence 0.3) and are 1.5-3 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
+  clearing near the west edge of the tile (6 m left of centre), where the team starts. The hills use LARIAD's default noise (6 octaves,
+  persistence 0.3) and are 0.75-1.5 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
   meshes. The video uses LARIAD's own assets: its textured ground, autumn-park sky, birch and Douglas fir
   trees (LARIAD's spruce file has no usable geometry, so spruce trunks get a Douglas fir), rock model,
   and an understory of bushes, blueberry clusters and grass at random spots (30 shrub spots and 20
   grass patches per 100 m²). Each model is loaded once without its collision settings and repeated.
-- **Fire:** a 1 m grid per environment. Four zones ignite at random cells at least 9 m from the
+- **Fire:** a 1 m grid per environment. Three zones ignite at random cells at least 5 m from the
   start clearing, so the team has to cross the forest to reach them. During the episode new zones ignite at random unburned cells (2 % chance per second, up to
-  8 zones). Fire spreads to neighbouring cells once per second.
+  6 zones, one per ground robot). Fire spreads to neighbouring cells once per second.
 - **Fire service:** modelled on Fire as a Service (Wagner et al., IROS 2026; no code is published, so
   this is a small re-implementation). While a replay is recorded, `scripts/fire_service.py` runs as its
   own process and talks to the simulator over a local socket. The simulator sends it the fire grid and
@@ -91,8 +91,9 @@ wildfire_swarm/
   smoke where it is and its gradient. UAVs are rewarded for reaching smoke over fire nobody has mapped
   yet, so following the plume upwind leads them to new fires.
 - **Consensus maps:** every robot keeps its own heat map, smoke map (each cell stamped with the time
-  it was seen) and a 0.5 m occupancy map built from its LiDAR hits. Robots in radio range swap maps
-  each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground 15 m, 5 % of messages lost): heat and smoke
+  it was seen) and a 0.5 m occupancy map built from its LiDAR hits. A hit counts only when both LiDARs see it at the same range
+  (within 0.25 m): a trunk or rock is vertical, a hillside is not, so slopes are never mapped as walls. Robots in radio range swap maps
+  each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground 10 m, 5 % of messages lost): heat and smoke
   keep the newest reading, occupancy merges. News travels one hop per step, so a robot out of range
   plans on an old map. Each robot observes its own map, not the team's.
 - **Fire priority:** each burning cell the team has mapped gets a priority of its heat x (0.25 + the
@@ -101,7 +102,7 @@ wildfire_swarm/
 - **Reaching fire spots:** a fire zone counts as reached when a ground robot is within 4 m of it. The
   episode records when each zone ignited and when it was first reached, the time until every zone was
   reached, and the time until the fire was out.
-- **Coverage map:** the tile is split into 4 x 4 sections of 10 x 10 m; a section counts as reached
+- **Coverage map:** the tile is split into 4 x 4 sections of 5 x 5 m; a section counts as reached
   once any robot has been in it.
 - **Suppression:** a ground robot moving slower than 0.15 m/s reduces fire within 3 m by 0.5
   intensity per second.
@@ -110,12 +111,13 @@ wildfire_swarm/
   high its priority ranks), +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
   -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
   Progress terms reward a change, not a standing distance, so ending the episode early never pays.
-- **Episode end:** the fire is out, or a robot leaves its tile or flips (-100), or 90 s pass.
+- **Episode end:** the fire is out, or a robot leaves its tile or flips (-100), or 60 s pass.
 - **Training stops when it converges:** every 240 steps `train.py` compares the mean episode return
   with the best so far. After 8 checks in a row without a 2 % gain (and at least 3000 steps), it saves
   a checkpoint and stops (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Each
   finished batch of episodes is written to `convergence.csv` in the run folder (return, spots reached,
-  time to reach all, burned cells, ...).
+  time to reach all, burned cells, episode length, collisions, robots that left the tile or flipped,
+  mean ground-robot speed `ugv_speed`, ...).
 - **Classical baselines:** `classical.py` drives the same robots without learning. All methods share
   one task allocation: targets are the peaks of the priority map, and each ground robot is assigned
   one, greedily by priority / (distance + 2), spreading robots over the targets. They plan on the

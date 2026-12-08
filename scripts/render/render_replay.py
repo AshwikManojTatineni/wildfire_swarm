@@ -49,7 +49,7 @@ VEG_DENSITY, GRASS_DENSITY = 30.0, 20.0
 CLUSTER_CHANCE, CLUSTER_SIZE, CLUSTER_RADIUS = 0.3, (5, 15), 0.15
 VEG_XY, VEG_Z = (0.7, 1.1), (0.8, 1.0)
 CLEARING = 3.0
-RING = 16.0
+RING = 12.0
 FOCAL, APERTURE = 24.0, 20.955
 UAV_COLOR, UGV_COLOR = (255, 214, 0), (0, 200, 255)
 FLOW_SETTINGS = {
@@ -512,7 +512,7 @@ def main():
         ugv_order = [list(rp["ugv_joint_names"]).index(k) for k in ugvs[0].joint_names]
         points = fire.GetPointsAttr()
         team = rp["ugv_pos"][0]
-        target, dist = team.mean(axis=0), 18.0
+        target, dist = team.mean(axis=0), 14.0
         frames = len(uav_pos)
         frame_dir = os.path.splitext(args_cli.out)[0] + "_frames"
         os.makedirs(frame_dir, exist_ok=True)
@@ -541,8 +541,8 @@ def main():
             team = rp["ugv_pos"][k]
             spread = np.linalg.norm(team[:, :2] - team[:, :2].mean(axis=0), axis=1).max()
             target = 0.93 * target + 0.07 * team.mean(axis=0)
-            target[:2] = np.clip(target[:2], -half + 6.0, half - 6.0)
-            dist = 0.95 * dist + 0.05 * np.clip(2.2 * spread + 12.0, 18.0, 40.0)
+            target[:2] = np.clip(target[:2], -half + 4.0, half - 4.0)
+            dist = 0.95 * dist + 0.05 * np.clip(1.8 * spread + 9.0, 14.0, 26.0)
             look = np.array([target[0], target[1], target[2] + 0.1])
             eye = look + dist * VIEW
             aim(camera, eye, look, sim.device)

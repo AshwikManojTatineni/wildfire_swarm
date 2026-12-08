@@ -17,14 +17,14 @@ from isaaclab_assets.robots.quadcopter import CRAZYFLIE_CFG
 
 from .forest import forest_tile
 
-TILE = 40.0
+TILE = 20.0
 NUM_UAV = 3
 NUM_UGV = 6
 UAV_NAMES = [f"uav_{i}" for i in range(NUM_UAV)]
 UGV_NAMES = [f"ugv_{i}" for i in range(NUM_UGV)]
 MAP_POOL = 8
 SECTIONS = 4
-START_XY = (-16.0, 0.0)
+START_XY = (-6.0, 0.0)
 LIDAR_RAYS = 36
 LIDAR_SCAN = 180
 THERMAL_RAYS = 25
@@ -39,7 +39,7 @@ class ForestTerrainCfg(SubTerrainBaseCfg):
     octaves: int = 6
     persistence: float = 0.3
     lacunarity: float = 2.0
-    roughness_range: tuple[float, float] = (1.5, 3.0)
+    roughness_range: tuple[float, float] = (0.75, 1.5)
     clearing_radius: float = 3.5
     clearing_offset: tuple[float, float] = START_XY
     clearing_blend: float = 6.0
@@ -79,17 +79,17 @@ def _thermal_cfg(i: int) -> RayCasterCfg:
     return RayCasterCfg(
         prim_path=f"/World/envs/env_.*/UAV_{i}",
         ray_alignment="world",
-        pattern_cfg=patterns.GridPatternCfg(resolution=3.0, size=(12.0, 12.0), direction=(0.0, 0.0, -1.0)),
+        pattern_cfg=patterns.GridPatternCfg(resolution=2.0, size=(8.0, 8.0), direction=(0.0, 0.0, -1.0)),
         max_distance=30.0,
         update_period=0.1,
         mesh_prim_paths=["/World/ground"],
     )
 
 
-def _lidar_cfg(i: int) -> RayCasterCfg:
+def _lidar_cfg(i: int, z: float = 0.1) -> RayCasterCfg:
     return RayCasterCfg(
         prim_path=f"/World/envs/env_.*/UGV_{i}",
-        offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 0.1)),
+        offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, z)),
         ray_alignment="yaw",
         pattern_cfg=patterns.LidarPatternCfg(
             channels=1, vertical_fov_range=(0.0, 0.0), horizontal_fov_range=(-180.0, 180.0),
@@ -104,7 +104,7 @@ def _lidar_cfg(i: int) -> RayCasterCfg:
 @configclass
 class SwarmEnvCfg(DirectMARLEnvCfg):
     decimation = 24
-    episode_length_s = 90.0
+    episode_length_s = 60.0
     possible_agents = [*UAV_NAMES, *UGV_NAMES]
     action_spaces = {n: 2 for n in possible_agents}
     observation_spaces = {
@@ -152,10 +152,17 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     lidar_3: RayCasterCfg = _lidar_cfg(3)
     lidar_4: RayCasterCfg = _lidar_cfg(4)
     lidar_5: RayCasterCfg = _lidar_cfg(5)
+    lidar_hi_0: RayCasterCfg = _lidar_cfg(0, 0.3)
+    lidar_hi_1: RayCasterCfg = _lidar_cfg(1, 0.3)
+    lidar_hi_2: RayCasterCfg = _lidar_cfg(2, 0.3)
+    lidar_hi_3: RayCasterCfg = _lidar_cfg(3, 0.3)
+    lidar_hi_4: RayCasterCfg = _lidar_cfg(4, 0.3)
+    lidar_hi_5: RayCasterCfg = _lidar_cfg(5, 0.3)
+    lidar_wall_tol = 0.25
 
     uav_altitude = 10.0
     uav_altitude_step = 1.0
-    uav_max_speed = 4.0
+    uav_max_speed = 2.0
     ugv_max_speed = 1.0
     ugv_max_yaw_rate = 2.0
     wheel_radius = 0.0336
@@ -168,10 +175,10 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
 
     fire_cell = 1.0
     fire_spread_prob = 0.05
-    num_ignitions = 4
-    ignition_min_radius = 9.0
+    num_ignitions = 3
+    ignition_min_radius = 5.0
     new_zone_prob = 0.02
-    max_zones = 8
+    max_zones = NUM_UGV
     reach_radius = 4.0
     priority_radius = 5.0
     suppress_radius = 3.0
@@ -183,7 +190,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     occ_cell = 0.5
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
-    comm_range_ground = 15.0
+    comm_range_ground = 10.0
     comm_loss = 0.05
     wind_speed_range = (0.5, 2.0)
     smoke_tau = 15.0

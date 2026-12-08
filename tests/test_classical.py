@@ -17,7 +17,7 @@ def test_team_starts_at_start_edge(trees):
     sim = ks.KinematicSwarm(trees)
     sim.reset(0)
     start = torch.tensor(ks.mission_start())
-    assert start[0] < -10
+    assert start[0] < -4
     assert ((sim.ugv_xy - start).norm(dim=-1) < 2.0).all()
 
 
