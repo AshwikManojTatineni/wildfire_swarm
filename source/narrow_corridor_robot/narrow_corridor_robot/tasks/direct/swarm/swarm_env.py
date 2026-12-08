@@ -369,6 +369,9 @@ class SwarmEnv(DirectMARLEnv):
             "burned": self.fire.ever.flatten(1).sum(1).float(),
             "coverage": self.cover.flatten(1).mean(1),
             "collisions": self.ep_collisions.clone(),
+            "length": now.clone(),
+            "left_tile": self._step_terms["out_of_bounds"].clone(),
+            "flipped": self._step_terms["flipped"].clone(),
             "return": self.ep_return.clone(),
         }
 
