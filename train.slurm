@@ -115,8 +115,10 @@ elif [ "$MODE" = "compare" ] || [ "$MODE" = "evaluate" ]; then
       --steps 900 --record "$RESULTS/replay.npz" --headless \
       || echo "Policy recording failed or passed 20 min; comparing anyway" >&2
   fi
-  DONE=$(ls "$RESULTS"/comparison/runs/*.json 2>/dev/null | wc -l)
-  if [ "$DONE" -ge 9 ]; then
+  shopt -s nullglob
+  RUNS=("$RESULTS"/comparison/runs/*.json)
+  shopt -u nullglob
+  if [ "${#RUNS[@]}" -ge 9 ]; then
     echo "All 9 methods already compared in $RESULTS; nothing to do"
   else
     sim scripts/eval/compare.py --task "$TASK" --headless --results "$RESULTS" --no_post $TRAIN_ARGS
