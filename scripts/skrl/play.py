@@ -245,4 +245,6 @@ def save_replay(base, frames: list, path: str) -> None:
 
 if __name__ == "__main__":
     main()
-    simulation_app.close()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

@@ -338,4 +338,6 @@ def main():
 if __name__ == "__main__":
     main()
     if args_cli.backend == "isaac" and not args_cli.post_only:
-        simulation_app.close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
