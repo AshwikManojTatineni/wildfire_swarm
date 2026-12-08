@@ -24,6 +24,7 @@ parser.add_argument("--no_post", action="store_true", help="Only run the methods
 parser.add_argument("--post_only", action="store_true", help="Graphs and videos from a finished run, no simulator.")
 parser.add_argument("--budget_min", type=float, default=95.0, help="Start no method that would end past this.")
 parser.add_argument("--redo", action="store_true", help="Run methods again even if this folder already has them.")
+parser.add_argument("--no_goals", action="store_true", help="Kinematic backend: AMRs ignore drone goals.")
 parser.add_argument("--task", type=str, default="Isaac-NCR-Swarm-Direct-v0")
 parser.add_argument("--algorithm", type=str, default="MAPPO", choices=["IPPO", "MAPPO"])
 CURVES = ("coverage", "zones", "zones_reached", "all_reached", "burning", "burned", "fire_out", "collisions")
@@ -83,6 +84,7 @@ class KinematicBackend:
         self.ks, self.args = ks, args
         trees, self.mesh = ks.forest(args.num_envs, args.seed)
         self.sim = ks.KinematicSwarm(trees)
+        self.sim.use_goals = not args.no_goals
         self.classical, self.dt = ks.classical, self.sim.dt
         self.centers = self.sim.fire.centers.numpy()
         self.label = "kinematic 2D sim (local check)"
@@ -169,9 +171,11 @@ class IsaacBackend:
         amr = slice(self.nu, None)
         heat = b.maps.fused("heat", amr)
         priority = mission.spread_priority(heat, b.fire.ever, b.fire.fuel, 0.1)
+        goal, ok, _ = b.maps.own_goals(self.nu, b._now(), b.cfg.goal_ttl)
         return self.classical.Team(ugv[..., :2], yaw, vel, uav[..., :2], heat, priority, b.cover, b.fire.centers,
                                    b.maps.fused_occ(amr), self.tile, mission.smoke_sense(b.smoke, uav[..., :2],
-                                                                                        self.tile), b.wind)
+                                                                                        self.tile), b.wind,
+                                   goal, ok)
 
     def frame(self, k=0):
         b = self.base

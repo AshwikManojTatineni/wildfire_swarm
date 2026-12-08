@@ -37,6 +37,8 @@ class Team:
     tile: float
     uav_smoke: torch.Tensor
     wind: torch.Tensor
+    goal: torch.Tensor | None = None
+    goal_ok: torch.Tensor | None = None
 
 
 @dataclass
@@ -74,12 +76,11 @@ def grid_lookup(field: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
     return out.reshape(shape)
 
 
-def fire_targets(team: Team, k: int = K_TARGETS):
-    p = team.priority
+def fire_targets(p: torch.Tensor, centers: torch.Tensor, k: int = K_TARGETS):
     peak = (p > 0) & (p >= F.max_pool2d(p.unsqueeze(1), 5, 1, 2).squeeze(1))
     score = torch.where(peak, p, torch.full_like(p, -1.0)).flatten(1)
     w, idx = score.topk(min(k, score.shape[1]), dim=1)
-    xy = team.centers.view(-1, 2)[idx]
+    xy = centers.view(-1, 2)[idx]
     return xy, w.clamp(min=0.0), w > 0
 
 
@@ -125,12 +126,24 @@ def explore_goals(xy: torch.Tensor, cover: torch.Tensor, tile: float) -> torch.T
     return goals
 
 
+def dispatch(priority: torch.Tensor, centers: torch.Tensor, ugv_xy: torch.Tensor,
+             previous: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    tgt, w, valid = fire_targets(priority, centers)
+    assign = allocate(ugv_xy, tgt, w, valid, previous)
+    goal = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
+    return goal, assign >= 0
+
+
 def ugv_goals(team: Team, previous: torch.Tensor | None = None):
-    tgt, w, valid = fire_targets(team)
+    tgt, w, valid = fire_targets(team.priority, team.centers)
     assign = allocate(team.ugv_xy, tgt, w, valid, previous)
     explore = explore_goals(team.ugv_xy, team.cover, team.tile)
     chosen = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
     goals = torch.where((assign >= 0).unsqueeze(-1), chosen, explore)
+    if team.goal is not None:
+        goals = torch.where(team.goal_ok.unsqueeze(-1), team.goal, goals)
+        cell = (team.goal.unsqueeze(2) - team.centers.view(1, 1, -1, 2)).norm(dim=-1).argmin(dim=-1)
+        assign = torch.where(team.goal_ok, K_TARGETS + cell, assign)
     return goals, assign
 
 
@@ -138,7 +151,7 @@ def uav_velocity(team: Team, lim: Limits, smell: float = 0.05, slope: float = 0.
     goals = explore_goals(team.uav_xy, team.cover, team.tile)
     done = (team.cover.flatten(1) > 0.5).all(dim=1)
     if done.any():
-        tgt, _, valid = fire_targets(team)
+        tgt, _, valid = fire_targets(team.priority, team.centers)
         hover = torch.where(valid[:, :1, None], tgt[:, :1], team.uav_xy.mean(dim=1, keepdim=True))
         goals = torch.where(done[:, None, None], hover.expand_as(goals), goals)
     v = goals - team.uav_xy

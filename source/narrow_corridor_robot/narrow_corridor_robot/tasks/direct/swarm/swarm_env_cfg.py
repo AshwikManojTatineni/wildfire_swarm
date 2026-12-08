@@ -29,6 +29,7 @@ LIDAR_RAYS = 36
 LIDAR_SCAN = 180
 THERMAL_RAYS = 25
 SENSE = 6
+GOAL_OBS = 4
 ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 
 
@@ -109,7 +110,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     action_spaces = {n: 2 for n in possible_agents}
     observation_spaces = {
         **{n: 6 + THERMAL_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) + SENSE for n in UAV_NAMES},
-        **{n: 6 + LIDAR_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) + SENSE for n in UGV_NAMES},
+        **{n: 6 + LIDAR_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) + SENSE + GOAL_OBS
+            for n in UGV_NAMES},
     }
     state_space = -1
 
@@ -191,6 +193,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
     comm_range_ground = 10.0
+    goal_ttl = 10.0
     comm_loss = 0.05
     wind_speed_range = (0.5, 2.0)
     smoke_tau = 15.0

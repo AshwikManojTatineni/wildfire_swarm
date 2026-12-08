@@ -105,3 +105,21 @@ def test_hillside_is_not_a_wall_but_a_trunk_is():
     low = torch.tensor([[1.0, 2.0, 10.0]])
     high = torch.tensor([[3.5, 2.1, 10.0]])
     assert mission.solid_hits(low, high, 0.25).tolist() == [[False, True, True]]
+
+
+def test_drone_goals_relay_over_radio_and_expire():
+    m = consensus.ConsensusMaps(1, 3, 4, 8.0, 1.0, "cpu", goals=2)
+    goal = torch.tensor([[[1.0, 2.0], [3.0, -1.0]]])
+    m.post_goals(0, goal, torch.tensor([[True, False]]), torch.tensor([5.0]))
+    m.links = torch.tensor([[[False, True, False], [True, False, True], [False, True, False]]])
+    xy, ok, _ = m.own_goals(1, torch.tensor([5.0]), 10.0)
+    assert not ok.any()
+    m.exchange()
+    xy, ok, _ = m.own_goals(1, torch.tensor([5.5]), 10.0)
+    assert ok[0].tolist() == [True, False] and xy[0, 0].tolist() == [1.0, 2.0]
+    m.exchange()
+    assert m.goal_t[0, 2, 0] == 5.0
+    _, ok, age = m.own_goals(1, torch.tensor([16.0]), 10.0)
+    assert not ok.any() and age[0, 0] == 11.0
+    m.reset(torch.tensor([0]))
+    assert (m.goal_t < 0).all()

@@ -87,16 +87,18 @@ class KinematicSwarm:
     def __init__(self, trees, tile=CFG["TILE"], n_uav=3, n_ugv=6, dt=0.1, device="cpu"):
         self.trees, self.tile, self.dt, self.device = trees.to(device), tile, dt, device
         self.E, self.nu, self.ng = trees.shape[0], n_uav, n_ugv
+        self.use_goals = True
         self.R = n_uav + n_ugv
         self.start = torch.tensor(mission_start(), device=device)
         self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=0.05)
         keys = ("num_ignitions", "ignition_min_radius", "new_zone_prob", "max_zones", "reach_radius",
                 "priority_radius", "suppress_radius", "suppress_rate", "dwell_speed", "comm_loss", "smoke_tau",
-                "uav_max_speed")
+                "uav_max_speed", "goal_ttl")
         self.c = {k: CFG[k] for k in keys}
         self.c.update(sections=CFG["SECTIONS"], footprint=4.0, lidar_rays=CFG["LIDAR_SCAN"], lidar_range=10.0,
                       wind=CFG["wind_speed_range"], uav_alt=10.0)
-        self.maps = consensus.ConsensusMaps(self.E, self.R, self.fire.n, tile, classical.GRID, device)
+        self.maps = consensus.ConsensusMaps(self.E, self.R, self.fire.n, tile, classical.GRID, device,
+                                            goals=n_ugv)
         air = torch.arange(self.R, device=device) < n_uav
         self.ranges = torch.where(air[:, None] & air[None], CFG["comm_range_air"],
                                   torch.where(air[:, None] | air[None], CFG["comm_range_air_ground"],
@@ -172,16 +174,22 @@ class KinematicSwarm:
         sensed = mission.sample_field(self.smoke, xy, tile).clamp(min=0)
         for r in range(self.R):
             m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
+        for i in range(self.nu):
+            prio = mission.spread_priority(m.heat[:, i], self.fire.ever, self.fire.fuel, HOT)
+            goal, ok = classical.dispatch(prio, self.fire.centers, self.ugv_xy, m.goal[:, i])
+            m.post_goals(i, goal, ok, now)
         m.connect(xy, self.ranges, self.fire.draw(self.E, self.R, self.R) < self.c["comm_loss"])
         m.exchange()
         self.map_heat = m.fused("heat")
         self.amr_heat = m.fused("heat", slice(self.nu, None))
         self.priority = mission.spread_priority(self.amr_heat, self.fire.ever, self.fire.fuel, HOT)
+        self.goal, self.goal_ok, _ = m.own_goals(self.nu, now, self.c["goal_ttl"])
 
     def team(self):
         return classical.Team(self.ugv_xy, self.ugv_yaw, self.ugv_vel, self.uav_xy, self.amr_heat, self.priority,
                               self.cover, self.fire.centers, self.maps.fused_occ(slice(self.nu, None)), self.tile,
-                              mission.smoke_sense(self.smoke, self.uav_xy, self.tile), self.wind)
+                              mission.smoke_sense(self.smoke, self.uav_xy, self.tile), self.wind,
+                              self.goal if self.use_goals else None, self.goal_ok if self.use_goals else None)
 
     def step(self, ugv_act, uav_act):
         dt, c = self.dt, self.c

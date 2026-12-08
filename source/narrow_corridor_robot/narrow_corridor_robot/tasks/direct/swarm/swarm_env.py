@@ -11,7 +11,7 @@ from isaaclab.envs import DirectMARLEnv
 from isaaclab.markers import VisualizationMarkers
 from isaaclab.sensors import RayCaster
 
-from . import mission
+from . import classical, mission
 from .consensus import ConsensusMaps
 from .fire import FireGrid
 from .swarm_env_cfg import (LIDAR_RAYS, MAP_POOL, NUM_UAV, NUM_UGV, SECTIONS, START_XY, TILE, UAV_NAMES, UGV_NAMES,
@@ -37,7 +37,7 @@ class SwarmEnv(DirectMARLEnv):
         self.start = torch.tensor(START_XY, device=dev)
         self.priority = torch.zeros_like(self.fire.intensity)
         n = self.fire.n
-        self.maps = ConsensusMaps(E, ROBOTS, n, TILE, cfg.occ_cell, dev)
+        self.maps = ConsensusMaps(E, ROBOTS, n, TILE, cfg.occ_cell, dev, goals=NUM_UGV)
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.unmapped_smoke = torch.zeros_like(self.fire.intensity)
         self.exposed = torch.zeros_like(self.fire.intensity)
@@ -250,6 +250,10 @@ class SwarmEnv(DirectMARLEnv):
         sensed = mission.sample_field(self.smoke, xy, TILE).clamp(min=0)
         for r in range(ROBOTS):
             m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
+        for i in range(NUM_UAV):
+            prio = mission.spread_priority(m.heat[:, i], self.fire.ever, self.fire.fuel, HOT, self.exposed)
+            goal, ok = classical.dispatch(prio, self.fire.centers, ugv[..., :2], m.goal[:, i])
+            m.post_goals(i, goal, ok, now)
         drop = self.fire.draw(self.num_envs, ROBOTS, ROBOTS) < c.comm_loss
         m.connect(xy, self.comm_ranges, drop)
         m.exchange()
@@ -275,12 +279,16 @@ class SwarmEnv(DirectMARLEnv):
             obs[name] = torch.cat([uav[:, i] / (TILE / 2), self.uavs[i].data.root_lin_vel_w / self.cfg.uav_max_speed,
                                    readings, pooled[:, i], uav_mates[:, i], sense[:, i]], dim=1)
         lidar = self._lidar() / self.lidars[0].cfg.max_distance
+        goal_xy, goal_ok, goal_age = self.maps.own_goals(NUM_UAV, self._now(), self.cfg.goal_ttl)
+        rel = torch.where(goal_ok.unsqueeze(-1), goal_xy - ugv[..., :2], torch.zeros_like(goal_xy)) / (TILE / 2)
+        goal = torch.cat([rel, goal_ok.float().unsqueeze(-1),
+                          (goal_age / self.cfg.goal_ttl).clamp(0, 1).unsqueeze(-1)], dim=-1)
         for i, name in enumerate(UGV_NAMES):
             d = self.ugvs[i].data
             yaw = d.heading_w
             obs[name] = torch.cat([ugv[:, i, :2] / (TILE / 2), d.root_lin_vel_w[:, :2] / self.cfg.ugv_max_speed,
                                    torch.stack([torch.sin(yaw), torch.cos(yaw)], 1), lidar[:, i],
-                                   pooled[:, NUM_UAV + i], ugv_mates[:, i], sense[:, NUM_UAV + i]], dim=1)
+                                   pooled[:, NUM_UAV + i], ugv_mates[:, i], sense[:, NUM_UAV + i], goal[:, i]], dim=1)
         return obs
 
     def _get_rewards(self) -> dict[str, torch.Tensor]:

@@ -63,7 +63,7 @@ wildfire_swarm/
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
 | Action (2) | horizontal velocity, up to 2 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
 | Sensor | 5 x 5 downward thermal rays over 8 x 8 m (trunks block the view), smoke | two 180-ray 2D LiDARs at 0.1 m and 0.3 m (pooled to 36 in the observation), 10 m range, smoke |
-| Observation | position, velocity, 25 thermal readings, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions | position, velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions |
+| Observation | position, velocity, 25 thermal readings, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions | position, velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions, its drone-issued goal (offset, valid, age) |
 
 - **Forest:** each environment sits on a 20 x 20 m tile built the way the LARIAD Offroad-Nav terrain
   generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 60-100 trees per tile, trunks at
@@ -96,6 +96,11 @@ wildfire_swarm/
   each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground 10 m, 5 % of messages lost): heat and smoke
   keep the newest reading, occupancy merges. News travels one hop per step, so a robot out of range
   plans on an old map. Each robot observes its own map, not the team's.
+- **Drone goals:** every step each UAV ranks the fire on its own map, assigns one target to each ground
+  robot (the same greedy priority / distance rule as the baselines, using the robots' GPS positions)
+  and posts the assignments, stamped with the time, on a goal board. The board travels over radio like
+  the maps, the newest goal winning, so a goal reaches a ground robot only through a chain of links.
+  A goal older than 10 s is dropped.
 - **Fire priority:** each burning cell the team has mapped gets a priority of its heat x (0.25 + the
   share of its four neighbours that are unburned forest with fuel). Cells on the edge of the fire, where
   it will spread next, rank highest. The 8 x 8 priority map is part of every robot's observation.
@@ -120,7 +125,8 @@ wildfire_swarm/
   mean ground-robot speed `ugv_speed`, ...).
 - **Classical baselines:** `classical.py` drives the same robots without learning. All methods share
   one task allocation: targets are the peaks of the priority map, and each ground robot is assigned
-  one, greedily by priority / (distance + 2), spreading robots over the targets. They plan on the
+  one, greedily by priority / (distance + 2), spreading robots over the targets. A ground robot that
+  holds a valid drone goal drives to it instead. They plan on the
   ground robots' merged heat and occupancy maps, not the true forest, so trees nobody has scanned are
   unknown. The UAVs climb the smoke gradient (and upwind) until they find fire, otherwise they sweep the
   sections nobody has reached. The methods differ in how the ground robots move to their target:
