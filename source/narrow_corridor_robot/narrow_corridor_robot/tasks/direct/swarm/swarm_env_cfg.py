@@ -24,12 +24,13 @@ UAV_NAMES = [f"uav_{i}" for i in range(NUM_UAV)]
 UGV_NAMES = [f"ugv_{i}" for i in range(NUM_UGV)]
 MAP_POOL = 8
 SECTIONS = 4
-START_XY = (-6.0, 0.0)
+START_XY = (-5.0, 0.0)
 LIDAR_RAYS = 36
 LIDAR_SCAN = 180
 THERMAL_RAYS = 25
 SENSE = 6
 GOAL_OBS = 4
+AGE_OBS = MAP_POOL**2
 ROBOTS = os.environ.get("NCR_ASSET_ROOT", ISAAC_NUCLEUS_DIR) + "/Robots"
 
 
@@ -80,7 +81,7 @@ def _thermal_cfg(i: int) -> RayCasterCfg:
     return RayCasterCfg(
         prim_path=f"/World/envs/env_.*/UAV_{i}",
         ray_alignment="world",
-        pattern_cfg=patterns.GridPatternCfg(resolution=2.0, size=(8.0, 8.0), direction=(0.0, 0.0, -1.0)),
+        pattern_cfg=patterns.GridPatternCfg(resolution=0.75, size=(12.0, 12.0), direction=(0.0, 0.0, -1.0)),
         max_distance=30.0,
         update_period=0.1,
         mesh_prim_paths=["/World/ground"],
@@ -109,7 +110,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     possible_agents = [*UAV_NAMES, *UGV_NAMES]
     action_spaces = {n: 2 for n in possible_agents}
     observation_spaces = {
-        **{n: 6 + THERMAL_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) + SENSE for n in UAV_NAMES},
+        **{n: 6 + THERMAL_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UAV - 1) + SENSE + AGE_OBS
+            for n in UAV_NAMES},
         **{n: 6 + LIDAR_RAYS + 2 * MAP_POOL**2 + SECTIONS**2 + 2 * (NUM_UGV - 1) + SENSE + GOAL_OBS
             for n in UGV_NAMES},
     }
@@ -176,9 +178,10 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     thermal_ground_z = 2.2
 
     fire_cell = 1.0
-    fire_spread_prob = 0.05
+    fire_spread_prob = 0.025
     num_ignitions = 3
     ignition_min_radius = 5.0
+    ignition_edge = 2.0
     new_zone_prob = 0.02
     max_zones = NUM_UGV
     reach_radius = 4.0
@@ -190,10 +193,17 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     ugv_pair_dist = 0.3
 
     occ_cell = 0.5
+    occ_min_hits = 3
+    occ_decay = 0.9
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
     comm_range_ground = 10.0
     goal_ttl = 10.0
+    gps_sigma = 1.5
+    gps_period = 1.0
+    gps_gain = 0.15
+    odom_noise = 0.05
+    match_gain = 0.5
     comm_loss = 0.05
     wind_speed_range = (0.5, 2.0)
     smoke_tau = 15.0
@@ -208,6 +218,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     rew_fire_out = 20.0
     rew_reach = 10.0
     rew_smoke = 0.5
+    rew_monitor = 20.0
     rew_out_of_bounds = -100.0
 
     show_fire: bool = False

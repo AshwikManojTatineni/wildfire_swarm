@@ -1,0 +1,113 @@
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from conftest import _load, consensus, fire, mission
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/eval"))
+ks = pytest.importorskip("kinematic_sim")
+classical = ks.classical
+localize = _load("localize")
+
+
+def team(heat, age, uav_xy, ugv_xy=None):
+    n = heat.shape[-1]
+    g = fire.FireGrid(1, float(n), 1.0, "cpu")
+    ugv_xy = torch.zeros(1, 2, 2) if ugv_xy is None else ugv_xy
+    zeros = torch.zeros(1, ugv_xy.shape[1])
+    return classical.Team(ugv_xy, zeros, torch.zeros_like(ugv_xy), uav_xy, heat, heat, torch.zeros(1, 4, 4),
+                          g.centers, torch.zeros(1, 2 * n, 2 * n, dtype=torch.bool), float(n),
+                          torch.zeros(1, uav_xy.shape[1], 3), torch.tensor([[1.0, 0.0]]), uav_heat=heat, uav_age=age)
+
+
+def test_drones_split_up_and_revisit_the_stalest_fire():
+    heat = torch.zeros(1, 20, 20)
+    heat[0, 3, 3] = heat[0, 16, 16] = 0.8
+    age = torch.full_like(heat, 1.0)
+    age[0, 14:19, 14:19] = 30.0
+    t = team(heat, age, torch.tensor([[[0.0, 0.0], [0.5, 0.0]]]))
+    goals = classical.uav_goals(t)
+    assert (goals[0, 0] - torch.tensor([6.5, 6.5])).norm() < 2.5
+    assert (goals[0, 0] - goals[0, 1]).norm() >= 6.0
+
+
+def test_bigger_fire_gets_more_robots_and_small_fire_one():
+    p = torch.zeros(1, 20, 20)
+    p[0, 2:7, 2:7] = 1.0
+    p[0, 15, 15] = 0.5
+    g = fire.FireGrid(1, 20.0, 1.0, "cpu")
+    xy = torch.zeros(1, 6, 2)
+    goal, ok = classical.dispatch(p, g.centers, xy)
+    big = (goal[0] - torch.tensor([-5.5, -5.5])).norm(dim=-1) < 2.0
+    small = (goal[0] - torch.tensor([5.5, 5.5])).norm(dim=-1) < 2.0
+    assert ok.all() and small.sum() == 1 and big.sum() == 5
+
+
+def test_lone_small_fire_does_not_pull_every_robot():
+    p = torch.zeros(1, 20, 20)
+    p[0, 10, 10] = 0.6
+    g = fire.FireGrid(1, 20.0, 1.0, "cpu")
+    _, ok = classical.dispatch(p, g.centers, torch.zeros(1, 6, 2))
+    assert ok.sum() == 1
+
+
+def test_targets_stay_off_the_tile_edge():
+    p = torch.zeros(1, 20, 20)
+    p[0, 0, 19] = 1.0
+    g = fire.FireGrid(1, 20.0, 1.0, "cpu")
+    xy, _, valid = classical.fire_targets(p, g.centers)
+    assert valid[0, 0] and xy[0, 0].abs().max() <= 10.0 - classical.EDGE + 1e-6
+
+
+def test_aerial_map_persists_and_lidar_layer_fades():
+    m = consensus.ConsensusMaps(1, 2, 4, 8.0, 1.0, "cpu", occ_min=3, decay=0.5)
+    m.mark_occupied(0, torch.tensor([[[0.2, 0.2]]]), torch.ones(1, 1, dtype=torch.bool), persistent=True)
+    pts = torch.tensor([[[2.2, 2.2]] * 4])
+    m.mark_occupied(1, pts, torch.ones(1, 4, dtype=torch.bool))
+    assert m.occ[0, 0].sum() == 1 and m.occ[0, 1].sum() == 1
+    m.decay()
+    assert m.occ[0, 1].sum() == 0
+    m.links[0, 0, 1] = m.links[0, 1, 0] = True
+    m.exchange()
+    assert m.aerial[0, 1].sum() == 1 and m.fused_occ().sum() == 1
+
+
+def test_ignition_keeps_off_the_edge():
+    g = fire.FireGrid(4, 20.0, 1.0, "cpu")
+    g.seed(0)
+    pick = g.reset(torch.arange(4), 6, 0.0, edge=2.0)
+    xy = g.centers.view(-1, 2)[pick]
+    assert (xy.abs() <= 8.0).all()
+
+
+def test_scan_match_pulls_a_drifted_estimate_back():
+    m = consensus.ConsensusMaps(1, 1, 20, 20.0, 0.5, "cpu")
+    wall = torch.stack([torch.full((40,), 3.25), torch.linspace(-9.8, 9.8, 40)], -1)[None]
+    m.mark_occupied(0, wall, torch.ones(1, 40, dtype=torch.bool), persistent=True)
+    loc = localize.Localizer(1, 1, "cpu", match_gain=1.0)
+    loc.reset(torch.tensor([0]), torch.tensor([[[0.5, 0.0]]]))
+    rel = (wall - torch.tensor([0.0, 0.0]))[:, None]
+    for _ in range(4):
+        loc.match(m.aerial, rel, torch.ones(1, 1, 40, dtype=torch.bool), 0.5, 20.0)
+    assert loc.error(torch.zeros(1, 1, 2)) < 0.3
+
+
+def test_gps_keeps_odometry_drift_bounded():
+    loc = localize.Localizer(64, 1, "cpu", odom_noise=0.2)
+    loc.reset(torch.arange(64), torch.zeros(64, 1, 2))
+    true = torch.zeros(64, 1, 2)
+    vel = torch.tensor([1.0, 0.0]).expand(64, 1, 2)
+    for _ in range(600):
+        true = true + vel * 0.1
+        loc.predict(vel, 0.1)
+        loc.gps(true, 0.1)
+    assert loc.error(true).mean() < 1.5
+
+
+def test_pool_grid_keeps_the_hottest_reading():
+    r = torch.zeros(2, 289)
+    r[1, 140] = 0.9
+    out = mission.pool_grid(r, 5)
+    assert out.shape == (2, 25) and out[1].max() == pytest.approx(0.9) and out[0].max() == 0

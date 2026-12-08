@@ -172,11 +172,13 @@ This submits two jobs; the second starts only if the first succeeds:
    separate fire-service process receives the fire and robot positions and returns heat flux, a costmap,
    smoke and each robot's heat dose; these are saved too. The CPU job (`post.slurm`) then draws `map.mp4`, a
    top-down live map: true fire and burned forest, the fire the team has mapped, the heat-flux costmap,
-   drifting smoke, the trees the team's LiDARs have mapped (white dots), the 16 sections and which are
-   reached, every robot as a node with the radio links that were up at that moment and its trail, the fire zones as nodes, and an A* path from each AMR to the zone it is assigned to
-   (re-planned 5 times per second on the costmap, avoiding trunks; cost = distance x (1 + 5 x cost/100),
-   as in Fire as a Service). The UAVs head for the nearest section nobody has reached. The paths are a
-   planner drawn on top of the policy's real motion, not what drives the robots.
+   drifting smoke, the obstacles in the team map (UAV depth view + AMR LiDAR, white dots), the 16
+   sections and which are reached, every robot as a node with the radio links that were up at that
+   moment and its trail, and the fire zones as nodes. Each AMR shows a white ring where it thinks it is
+   (its localization estimate) and, when it holds one, an A* path to the goal a drone sent it, labelled
+   with the goal's coordinates (cost = distance x (1 + 5 x cost/100), as in Fire as a Service). For the
+   classical methods each UAV has a yellow line to the area it is heading for, a stale hotspot or forest
+   nobody has seen; the learned policy has no explicit UAV target, so its UAVs have none.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 camera that looks down
    on the canopy, with a close-up of the first drone in the top-right corner. It uses RTX path tracing

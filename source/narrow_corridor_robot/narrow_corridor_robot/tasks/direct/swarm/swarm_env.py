@@ -14,8 +14,9 @@ from isaaclab.sensors import RayCaster
 from . import classical, mission
 from .consensus import ConsensusMaps
 from .fire import FireGrid
-from .swarm_env_cfg import (LIDAR_RAYS, MAP_POOL, NUM_UAV, NUM_UGV, SECTIONS, START_XY, TILE, UAV_NAMES, UGV_NAMES,
-                            SwarmEnvCfg)
+from .localize import Localizer
+from .swarm_env_cfg import (LIDAR_RAYS, MAP_POOL, NUM_UAV, NUM_UGV, SECTIONS, START_XY, THERMAL_RAYS, TILE,
+                            UAV_NAMES, UGV_NAMES, SwarmEnvCfg)
 
 ROBOTS = NUM_UAV + NUM_UGV
 
@@ -37,7 +38,8 @@ class SwarmEnv(DirectMARLEnv):
         self.start = torch.tensor(START_XY, device=dev)
         self.priority = torch.zeros_like(self.fire.intensity)
         n = self.fire.n
-        self.maps = ConsensusMaps(E, ROBOTS, n, TILE, cfg.occ_cell, dev, goals=NUM_UGV)
+        self.maps = ConsensusMaps(E, ROBOTS, n, TILE, cfg.occ_cell, dev, goals=NUM_UGV, occ_min=cfg.occ_min_hits,
+                                  decay=cfg.occ_decay)
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.unmapped_smoke = torch.zeros_like(self.fire.intensity)
         self.exposed = torch.zeros_like(self.fire.intensity)
@@ -45,6 +47,10 @@ class SwarmEnv(DirectMARLEnv):
         self.known_ever = torch.zeros(E, n, n, dtype=torch.bool, device=dev)
         self.smoke_phi = torch.full((E,), float("nan"), device=dev)
         self.reach_phi = torch.full((E,), float("nan"), device=dev)
+        self.monitor_phi = torch.full((E,), float("nan"), device=dev)
+        self.loc = Localizer(E, NUM_UGV, dev, cfg.gps_sigma, cfg.gps_period, cfg.gps_gain, cfg.odom_noise,
+                             match_gain=cfg.match_gain, seed=cfg.seed if cfg.seed is not None else 0)
+        self.ep_loc_err = torch.zeros(E, device=dev)
         air = torch.arange(ROBOTS, device=dev) < NUM_UAV
         self.comm_ranges = torch.where(air[:, None] & air[None], cfg.comm_range_air,
                                        torch.where(air[:, None] | air[None], cfg.comm_range_air_ground,
@@ -73,7 +79,7 @@ class SwarmEnv(DirectMARLEnv):
         self._wheels = [ugv.find_joints(["left_wheel_joint", "right_wheel_joint"])[0] for ugv in self.ugvs]
         self._step_terms = {k: torch.zeros(E, device=dev) for k in ("removed", "new_hot", "approach", "collisions",
                                                                       "covered", "burnt", "fire_out", "out_of_bounds",
-                                                                      "flipped", "reached", "smoke")}
+                                                                      "flipped", "reached", "smoke", "monitor")}
         self._fire_markers = VisualizationMarkers(cfg.fire_markers) if cfg.show_fire else None
 
     def _setup_scene(self):
@@ -164,23 +170,34 @@ class SwarmEnv(DirectMARLEnv):
         return mission.thermal_readings(self.fire, self.thermals[i].data.ray_hits_w, self._origins(),
                                         self.cfg.thermal_ground_z)
 
+    def _ugv_est(self) -> torch.Tensor:
+        return self.loc.xy
+
     def _mission_step(self) -> None:
         c, dt, t = self.cfg, self.step_dt, self._step_terms
         self.extras.pop("log", None)
         spawn = (self.fire.draw(self.num_envs) < c.new_zone_prob * dt) & (self.zones < c.max_zones)
         score = self.fire.draw(self.num_envs, self.fire.n * self.fire.n)
         ids = spawn.nonzero().flatten()
-        self._add_zones(ids, self.fire.ignite(ids, 1, c.ignition_min_radius, START_XY, score[ids]))
+        self._add_zones(ids, self.fire.ignite(ids, 1, c.ignition_min_radius, START_XY, score[ids],
+                                              edge=c.ignition_edge))
         self.zones[ids] += 1
         self.fire.step(dt)
         ugv = self._ugv_local()
         speed = torch.stack([u.data.root_lin_vel_w[:, :2].norm(dim=-1) for u in self.ugvs], dim=1)
         dwell = speed < self.cfg.dwell_speed
         self.ep_ugv_dist += speed.mean(dim=1) * dt
+        self.ep_loc_err += self.loc.error(ugv[..., :2]) * dt
         t["removed"] = self.fire.suppress(ugv[..., :2], dwell, self.cfg.suppress_radius, self.cfg.suppress_rate * dt)
 
         uav = self._uav_local()
         self._sense_and_share(uav, ugv)
+        now_u = self._now()
+        uav_part = slice(0, NUM_UAV)
+        value = classical.monitor_value(self.maps.fused("heat", uav_part), self.maps.age("heat", now_u, uav_part))
+        phi = value.mean(dim=(1, 2))
+        t["monitor"] = torch.nan_to_num(self.monitor_phi - phi)
+        self.monitor_phi = phi
         hot = self.map_heat > HOT
         t["new_hot"] = (hot & ~self.known_ever).flatten(1).sum(1).float()
         self.known_ever |= hot
@@ -231,31 +248,43 @@ class SwarmEnv(DirectMARLEnv):
         self.smoke = mission.smoke_step(self.smoke, source, self.wind, self.step_dt, TILE, c.smoke_tau)
         self.unmapped_smoke = mission.smoke_step(self.unmapped_smoke, source * (~self.known_ever), self.wind,
                                                  self.step_dt, TILE, c.smoke_tau)
+        origins = self._origins()
+        m.decay()
         for i in range(NUM_UAV):
             readings, flat, valid = self._thermal(i)
             m.write("heat", i, flat, readings, valid, now)
+            tops, high = mission.aerial_obstacles(self.thermals[i].data.ray_hits_w, origins, c.thermal_ground_z)
+            m.mark_occupied(i, tops, high, persistent=True)
         heat = self.fire.intensity.flatten(1)
-        origins = self._origins()
         _, solid = self._scan()
+        rel, ok = [], []
         for i in range(NUM_UGV):
-            flat, valid = mission.cells_around(ugv[:, i, :2], self._near_cells, self.fire.n, self.fire.cell_m, TILE)
-            m.write("heat", NUM_UAV + i, flat, heat.gather(1, flat), valid, now)
             lidar = self.lidars[i]
-            hits = lidar.data.ray_hits_w - origins.unsqueeze(1)
-            rng = (lidar.data.ray_hits_w - lidar.data.pos_w.unsqueeze(1)).norm(dim=-1)
-            ok = torch.isfinite(hits).all(-1) & (rng < lidar.cfg.max_distance - 0.05) & solid[:, i]
-            m.mark_occupied(NUM_UAV + i, torch.nan_to_num(hits[..., :2]), ok)
-        xy = torch.cat([uav[..., :2], ugv[..., :2]], dim=1)
+            d = lidar.data.ray_hits_w - lidar.data.pos_w.unsqueeze(1)
+            rng = d.norm(dim=-1)
+            ok.append(torch.isfinite(d).all(-1) & (rng < lidar.cfg.max_distance - 0.05) & solid[:, i])
+            rel.append(torch.nan_to_num(d[..., :2]))
+        rel, ok = torch.stack(rel, 1), torch.stack(ok, 1)
+        vel = torch.stack([u.data.root_lin_vel_w[:, :2] for u in self.ugvs], dim=1)
+        self.loc.predict(vel, self.step_dt)
+        self.loc.gps(ugv[..., :2], self.step_dt)
+        self.loc.match(m.aerial[:, NUM_UAV:], rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, TILE)
+        est = self._ugv_est()
+        for i in range(NUM_UGV):
+            flat, valid = mission.cells_around(est[:, i], self._near_cells, self.fire.n, self.fire.cell_m, TILE)
+            m.write("heat", NUM_UAV + i, flat, heat.gather(1, flat), valid, now)
+            m.mark_occupied(NUM_UAV + i, est[:, i, None] + rel[:, i], ok[:, i])
+        xy = torch.cat([uav[..., :2], est], dim=1)
         flat, valid = mission.cells_around(xy, self._here, self.fire.n, self.fire.cell_m, TILE)
         sensed = mission.sample_field(self.smoke, xy, TILE).clamp(min=0)
         for r in range(ROBOTS):
             m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
         for i in range(NUM_UAV):
             prio = mission.spread_priority(m.heat[:, i], self.fire.ever, self.fire.fuel, HOT, self.exposed)
-            goal, ok = classical.dispatch(prio, self.fire.centers, ugv[..., :2], m.goal[:, i])
+            goal, ok = classical.dispatch(prio, self.fire.centers, est, m.goal[:, i])
             m.post_goals(i, goal, ok, now)
         drop = self.fire.draw(self.num_envs, ROBOTS, ROBOTS) < c.comm_loss
-        m.connect(xy, self.comm_ranges, drop)
+        m.connect(torch.cat([uav[..., :2], ugv[..., :2]], dim=1), self.comm_ranges, drop)
         m.exchange()
         self.map_heat = m.fused("heat")
 
@@ -268,25 +297,28 @@ class SwarmEnv(DirectMARLEnv):
                             F.adaptive_max_pool2d(prio.reshape(E * R, 1, n, n), MAP_POOL).view(E, R, -1),
                             self.cover.flatten(1).unsqueeze(1).expand(-1, R, -1)], dim=-1)
         uav, ugv = self._uav_local(), self._ugv_local()
+        est = self._ugv_est()
         xy = torch.cat([uav[..., :2], ugv[..., :2]], dim=1)
         smell = mission.smoke_sense(self.smoke, xy, TILE)
+        stale = (self.maps.own_age("heat", self._now())[:, :NUM_UAV] / classical.MONITOR_AGE).clamp(0, 1)
+        stale = F.adaptive_avg_pool2d(stale.reshape(-1, 1, n, n), MAP_POOL).view(E, NUM_UAV, -1)
         wind = (self.wind / 3.0).unsqueeze(1).expand(-1, R, -1)
         sense = torch.cat([smell, wind, self.maps.connectivity().unsqueeze(-1)], dim=-1)
-        uav_mates, ugv_mates = mission.teammates(uav[..., :2], TILE / 2), mission.teammates(ugv[..., :2], TILE / 2)
+        uav_mates, ugv_mates = mission.teammates(uav[..., :2], TILE / 2), mission.teammates(est, TILE / 2)
         obs = {}
         for i, name in enumerate(UAV_NAMES):
-            readings, _, _ = self._thermal(i)
+            readings = mission.pool_grid(self._thermal(i)[0], int(round(THERMAL_RAYS**0.5)))
             obs[name] = torch.cat([uav[:, i] / (TILE / 2), self.uavs[i].data.root_lin_vel_w / self.cfg.uav_max_speed,
-                                   readings, pooled[:, i], uav_mates[:, i], sense[:, i]], dim=1)
+                                   readings, pooled[:, i], uav_mates[:, i], sense[:, i], stale[:, i]], dim=1)
         lidar = self._lidar() / self.lidars[0].cfg.max_distance
         goal_xy, goal_ok, goal_age = self.maps.own_goals(NUM_UAV, self._now(), self.cfg.goal_ttl)
-        rel = torch.where(goal_ok.unsqueeze(-1), goal_xy - ugv[..., :2], torch.zeros_like(goal_xy)) / (TILE / 2)
+        rel = torch.where(goal_ok.unsqueeze(-1), goal_xy - est, torch.zeros_like(goal_xy)) / (TILE / 2)
         goal = torch.cat([rel, goal_ok.float().unsqueeze(-1),
                           (goal_age / self.cfg.goal_ttl).clamp(0, 1).unsqueeze(-1)], dim=-1)
         for i, name in enumerate(UGV_NAMES):
             d = self.ugvs[i].data
             yaw = d.heading_w
-            obs[name] = torch.cat([ugv[:, i, :2] / (TILE / 2), d.root_lin_vel_w[:, :2] / self.cfg.ugv_max_speed,
+            obs[name] = torch.cat([est[:, i] / (TILE / 2), d.root_lin_vel_w[:, :2] / self.cfg.ugv_max_speed,
                                    torch.stack([torch.sin(yaw), torch.cos(yaw)], 1), lidar[:, i],
                                    pooled[:, NUM_UAV + i], ugv_mates[:, i], sense[:, NUM_UAV + i], goal[:, i]], dim=1)
         return obs
@@ -296,7 +328,7 @@ class SwarmEnv(DirectMARLEnv):
         team = (c.rew_suppress * t["removed"] + c.rew_detect * t["new_hot"] + c.rew_approach * t["approach"]
                 + c.rew_collision * t["collisions"] + c.rew_cover * t["covered"] + c.rew_burn * t["burnt"]
                 + c.rew_time + c.rew_fire_out * t["fire_out"] + c.rew_reach * t["reached"]
-                + c.rew_smoke * t["smoke"]
+                + c.rew_smoke * t["smoke"] + c.rew_monitor * t["monitor"]
                 + c.rew_out_of_bounds * torch.maximum(t["out_of_bounds"], t["flipped"]))
         self.ep_return += team
         self.ep_collisions += t["collisions"]
@@ -332,11 +364,13 @@ class SwarmEnv(DirectMARLEnv):
                                          None, env_ids)
 
         spin = torch.rand(k, device=self.device) * 2 * torch.pi
+        start_xy = []
         for i, ugv in enumerate(self.ugvs):
             a = spin + i * 2 * torch.pi / NUM_UGV
             pose = torch.zeros(k, 7, device=self.device)
             pose[:, 0] = base[:, 0] + 1.5 * torch.cos(a)
             pose[:, 1] = base[:, 1] + 1.5 * torch.sin(a)
+            start_xy.append(pose[:, :2] - origins[:, :2])
             pose[:, 2] = origins[:, 2] + 0.05
             pose[:, 3:] = mission.yaw_quat(torch.rand(k, device=self.device) * 2 * torch.pi - torch.pi)
             ugv.write_root_pose_to_sim(pose, env_ids)
@@ -344,6 +378,9 @@ class SwarmEnv(DirectMARLEnv):
             ugv.write_joint_state_to_sim(ugv.data.default_joint_pos[env_ids], ugv.data.default_joint_vel[env_ids],
                                          None, env_ids)
 
+        self.loc.reset(env_ids, torch.stack(start_xy, dim=1))
+        self.monitor_phi[env_ids] = float("nan")
+        self.ep_loc_err[env_ids] = 0.0
         self.zone_t0[env_ids] = float("inf")
         self.zone_reach_t[env_ids] = float("inf")
         self.t_all_reached[env_ids] = float("inf")
@@ -352,7 +389,8 @@ class SwarmEnv(DirectMARLEnv):
         self.ep_collisions[env_ids] = 0.0
         self.ep_ugv_dist[env_ids] = 0.0
         self.zones[env_ids] = 0
-        pick = self.fire.reset(env_ids, self.cfg.num_ignitions, self.cfg.ignition_min_radius, START_XY)
+        pick = self.fire.reset(env_ids, self.cfg.num_ignitions, self.cfg.ignition_min_radius, START_XY,
+                               self.cfg.ignition_edge)
         self._add_zones(env_ids, pick)
         self.map_heat[env_ids] = 0.0
         self.maps.reset(env_ids)
@@ -390,6 +428,7 @@ class SwarmEnv(DirectMARLEnv):
             "collisions": self.ep_collisions.clone(),
             "length": now.clone(),
             "ugv_speed": self.ep_ugv_dist / now.clamp(min=self.step_dt),
+            "loc_error": self.ep_loc_err / now.clamp(min=self.step_dt),
             "left_tile": self._step_terms["out_of_bounds"].clone(),
             "flipped": self._step_terms["flipped"].clone(),
             "return": self.ep_return.clone(),

@@ -14,7 +14,7 @@ SECTIONS = 4
 GRID = 0.5
 COST_WEIGHT = 5.0
 REACH = 2.5
-COMM_RANGE = {"air": 60.0, "mixed": 30.0, "ground": 15.0}
+COMM_RANGE = {"air": 60.0, "mixed": 30.0, "ground": 10.0}
 FOOTPRINT = 12.0
 UAV_COLOR, UGV_COLOR = (255, 214, 0), (0, 200, 255)
 W, H, MAP = 1280, 720, 720
@@ -123,7 +123,7 @@ def render(replay, out, title="", replan=6, encode=True):
     nu, ng = uav.shape[1], ugv.shape[1]
     frames = len(ugv)
     has = {k: k in rp.files for k in ("cost", "smoke", "known", "cover", "dose", "flux", "svc_t", "svc_ms", "t",
-                                      "occ", "links")}
+                                      "occ", "links", "ugv_goal", "uav_goal", "ugv_est")}
     planner = Planner(trees, size)
 
     g = np.linspace(-size / 2, size / 2, 160)
@@ -171,16 +171,30 @@ def render(replay, out, title="", replan=6, encode=True):
             for i, j in enumerate(pick):
                 targets[i] = None if j < 0 else j
                 labels[i] = "explore" if j < 0 else f"F{j + 1}"
-                if j >= 0:
+                if has["ugv_goal"] and rp["ugv_goal_ok"][k][i]:
+                    targets[i] = None
+                    gx, gy = rp["ugv_goal"][k][i]
+                    labels[i] = f"({gx:+.0f},{gy:+.0f})"
+                    paths[i] = planner.plan(ugv[k, i, :2], rp["ugv_goal"][k][i], cost)
+                elif has["ugv_goal"]:
+                    targets[i], labels[i], paths[i] = None, "explore", None
+                elif j >= 0:
                     hot = zones[j][0]
                     goal = hot[np.argmin(np.linalg.norm(hot - ugv[k, i, :2], axis=1))]
                     paths[i] = planner.plan(ugv[k, i, :2], goal, cost)
                 else:
                     paths[i] = None
             open_sections = [s for s in range(SECTIONS**2) if cover.reshape(-1)[s] < 0.5]
+            taken = []
             for i in range(nu):
-                free = [s for s in open_sections if s not in uav_goal[:i]]
-                uav_goal[i] = (min(free, key=lambda s: np.linalg.norm(sections[s] - uav[k, i, :2])) if free else None)
+                if has["uav_goal"]:
+                    g = rp["uav_goal"][k][i]
+                    uav_goal[i] = None if not np.isfinite(g).all() else g
+                    continue
+                free = [s for s in open_sections if s not in taken]
+                pick_s = min(free, key=lambda s: np.linalg.norm(sections[s] - uav[k, i, :2])) if free else None
+                taken.append(pick_s)
+                uav_goal[i] = None if pick_s is None else sections[pick_s]
 
         img = Image.new("RGBA", (W, H), (18, 20, 24, 255))
         img.paste(background, (0, 0))
@@ -233,7 +247,9 @@ def render(replay, out, title="", replan=6, encode=True):
             half = FOOTPRINT / 2 * px
             d.rectangle((u - half, v - half, u + half, v + half), outline=(*UAV_COLOR, 90), width=1)
             if uav_goal[i] is not None:
-                d.line([(u, v), tuple(to_px(sections[uav_goal[i]]))], fill=(*UAV_COLOR, 140), width=1)
+                gu, gv = to_px(uav_goal[i])
+                d.line([(u, v), (gu, gv)], fill=(*UAV_COLOR, 160), width=2)
+                d.ellipse((gu - 4, gv - 4, gu + 4, gv + 4), outline=(*UAV_COLOR, 220), width=2)
         for i in range(ng):
             if paths[i] is not None and len(paths[i]) > 1:
                 pts = [tuple(p) for p in to_px(paths[i])]
@@ -250,6 +266,10 @@ def render(replay, out, title="", replan=6, encode=True):
             u, v = to_px(ugv[k, i, :2])
             if targets[i] is not None and targets[i] < len(zones):
                 d.line([(u, v), tuple(to_px(zones[targets[i]][2]))], fill=(255, 255, 255, 70), width=1)
+            if has["ugv_est"]:
+                eu, ev = to_px(rp["ugv_est"][k][i])
+                d.line([(u, v), (eu, ev)], fill=(255, 255, 255, 160), width=1)
+                d.ellipse((eu - 4, ev - 4, eu + 4, ev + 4), outline=(255, 255, 255, 220), width=1)
             d.ellipse((u - 7, v - 7, u + 7, v + 7), fill=(*UGV_COLOR, 255), outline=(0, 0, 0, 255), width=2)
             d.text((u + 8, v + 4), f"A{i}", font=small, fill=(255, 255, 255, 255))
         for i in range(nu):
@@ -281,7 +301,7 @@ def render(replay, out, title="", replan=6, encode=True):
         dose = rp["dose"][k] if has["dose"] else np.zeros(nu + ng)
         for i in range(nu):
             y += 20
-            goal = "-" if uav_goal[i] is None else f"S{uav_goal[i] + 1}"
+            goal = "-" if uav_goal[i] is None else f"({uav_goal[i][0]:+.0f},{uav_goal[i][1]:+.0f})"
             d.text((x, y), f"U{i}     {goal:8s}  {'':7s}  {flux[i]:9.2f}   {dose[i]:9.1f}", font=small,
                    fill=(*UAV_COLOR, 255))
         for i in range(ng):
@@ -294,9 +314,11 @@ def render(replay, out, title="", replan=6, encode=True):
             "orange: burning (true fire)   yellow outline: fire the team has mapped",
             "red haze: fire-service heat-flux costmap (0-100 = 0-83 kW/m2)",
             "grey haze: smoke drifting with the wind   dark: burned forest",
-            "blue tint: sections reached   cyan dashes: A* path to the assigned zone",
-            "white lines: radio links (60 m air, 30 m air-ground, 15 m ground)",
-            "white dots: obstacles in the AMRs' consensus map   squares: UAV thermal view",
+            "blue tint: sections reached   cyan dashes: A* path to the AMR's drone-issued goal",
+            "yellow line: where each UAV is heading (stale hotspot or unseen area)",
+            "white ring: where the AMR thinks it is (GPS + odometry + LiDAR map match)",
+            "white lines: radio links (60 m air, 30 m air-ground, 10 m ground)",
+            "white dots: team obstacle map (UAV depth + AMR LiDAR)   squares: UAV view",
         ]
         for row, line in enumerate(notes):
             d.text((x, y + 18 * row), line, font=small, fill=(150, 160, 175, 255))

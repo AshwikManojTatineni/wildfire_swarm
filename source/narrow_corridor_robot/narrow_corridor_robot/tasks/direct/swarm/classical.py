@@ -10,6 +10,9 @@ GRID = 0.5
 ROBOT_R = 0.15
 INFLATE = 0.25
 K_TARGETS = 8
+MONITOR_AGE = 20.0
+EDGE = 2.0
+MASS_PER_ROBOT = 1.5
 
 METHODS = {
     "apf": "Artificial potential field",
@@ -39,6 +42,8 @@ class Team:
     wind: torch.Tensor
     goal: torch.Tensor | None = None
     goal_ok: torch.Tensor | None = None
+    uav_heat: torch.Tensor | None = None
+    uav_age: torch.Tensor | None = None
 
 
 @dataclass
@@ -60,7 +65,7 @@ def occupancy(trees: torch.Tensor, tile: float) -> torch.Tensor:
 
 
 def inflate(occ: torch.Tensor) -> torch.Tensor:
-    k = 2 * int(math.ceil((ROBOT_R + INFLATE) / GRID)) + 1
+    k = 2 * int(math.floor((ROBOT_R + INFLATE) / GRID)) + 1
     return F.max_pool2d(occ.float().unsqueeze(1), k, 1, k // 2).squeeze(1) > 0
 
 
@@ -76,11 +81,21 @@ def grid_lookup(field: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
     return out.reshape(shape)
 
 
+def tile_of(centers: torch.Tensor) -> float:
+    return float(centers[-1, 0, 0] - centers[0, 0, 0]) * centers.shape[0] / max(centers.shape[0] - 1, 1)
+
+
+def fire_mass(p: torch.Tensor, window: int = 5) -> torch.Tensor:
+    return F.avg_pool2d(p.unsqueeze(1), window, 1, window // 2, count_include_pad=True).squeeze(1) * window**2
+
+
 def fire_targets(p: torch.Tensor, centers: torch.Tensor, k: int = K_TARGETS):
-    peak = (p > 0) & (p >= F.max_pool2d(p.unsqueeze(1), 5, 1, 2).squeeze(1))
-    score = torch.where(peak, p, torch.full_like(p, -1.0)).flatten(1)
+    mass = fire_mass(p)
+    peak = (p > 0) & (mass >= F.max_pool2d(mass.unsqueeze(1), 5, 1, 2).squeeze(1))
+    score = torch.where(peak, mass, torch.full_like(mass, -1.0)).flatten(1)
     w, idx = score.topk(min(k, score.shape[1]), dim=1)
-    xy = centers.view(-1, 2)[idx]
+    half = tile_of(centers) / 2 - EDGE
+    xy = centers.view(-1, 2)[idx].clamp(-half, half)
     return xy, w.clamp(min=0.0), w > 0
 
 
@@ -97,12 +112,16 @@ def allocate(xy: torch.Tensor, tgt: torch.Tensor, weight: torch.Tensor, valid: t
     if previous is not None:
         keep = (previous[:, :, None] - tgt[:, None]).norm(dim=-1) < 2.0
         base = torch.where(keep, 1.5 * base, base)
+    w = torch.where(valid, weight, torch.zeros_like(weight))
+    share = (n * w / w.sum(dim=1, keepdim=True).clamp(min=1e-6)).floor()
+    cap = torch.minimum(share, (w / MASS_PER_ROBOT).ceil()).clamp(min=1.0)
     out = torch.full((e, n), -1, dtype=torch.long, device=xy.device)
     load = torch.zeros(e, k, device=xy.device)
     rows = torch.arange(e, device=xy.device)
     for _ in range(n):
         score = base / (1.0 + load[:, None]) ** 2
-        score = torch.where(valid[:, None] & (out[..., None] < 0), score, torch.full_like(score, -1.0))
+        free = valid & (load < cap)
+        score = torch.where(free[:, None] & (out[..., None] < 0), score, torch.full_like(score, -1.0))
         best, flat = score.flatten(1).max(dim=1)
         ok = best > 0
         i, j = flat // k, flat % k
@@ -147,13 +166,35 @@ def ugv_goals(team: Team, previous: torch.Tensor | None = None):
     return goals, assign
 
 
-def uav_velocity(team: Team, lim: Limits, smell: float = 0.05, slope: float = 0.01) -> torch.Tensor:
-    goals = explore_goals(team.uav_xy, team.cover, team.tile)
-    done = (team.cover.flatten(1) > 0.5).all(dim=1)
-    if done.any():
-        tgt, _, valid = fire_targets(team.priority, team.centers)
-        hover = torch.where(valid[:, :1, None], tgt[:, :1], team.uav_xy.mean(dim=1, keepdim=True))
-        goals = torch.where(done[:, None, None], hover.expand_as(goals), goals)
+def monitor_value(heat: torch.Tensor, age: torch.Tensor, unknown: float = 0.2) -> torch.Tensor:
+    stale = (age / MONITOR_AGE).clamp(0.0, 1.0)
+    fire = torch.where(heat > 0.1, heat, torch.zeros_like(heat))
+    return stale * (unknown + 4.0 * fire)
+
+
+def uav_goals(team: Team, spacing: float = 6.0, block: int = 5) -> torch.Tensor:
+    heat = team.uav_heat if team.uav_heat is not None else team.heat
+    age = team.uav_age if team.uav_age is not None else torch.full_like(heat, MONITOR_AGE)
+    value = F.avg_pool2d(monitor_value(heat, age).unsqueeze(1), block, 1, block // 2,
+                         count_include_pad=False).squeeze(1).flatten(1)
+    pts = team.centers.view(-1, 2)
+    half = team.tile / 2 - EDGE
+    inside = (pts.abs() <= half).all(-1)
+    value = torch.where(inside, value, torch.zeros_like(value))
+    rows = torch.arange(value.shape[0], device=value.device)
+    goals = torch.zeros_like(team.uav_xy)
+    for i in range(team.uav_xy.shape[1]):
+        d = (team.uav_xy[:, i, None] - pts[None]).norm(dim=-1)
+        j = (value / (d + 4.0)).argmax(dim=1)
+        goals[:, i] = pts[j]
+        near = (pts[None] - pts[j][:, None]).norm(dim=-1) < spacing
+        value = torch.where(near, torch.zeros_like(value), value)
+    return goals
+
+
+def uav_velocity(team: Team, lim: Limits, smell: float = 0.05, slope: float = 0.01,
+                 goals: torch.Tensor | None = None) -> torch.Tensor:
+    goals = uav_goals(team) if goals is None else goals
     v = goals - team.uav_xy
     sweep = v / v.norm(dim=-1, keepdim=True).clamp(min=1.0) * lim.uav_speed
     level, grad = team.uav_smoke[..., 0], team.uav_smoke[..., 1:]
@@ -180,6 +221,8 @@ class Planner:
         self.m = int(round(tile / GRID))
         c = (torch.arange(self.m, device=device, dtype=torch.float32) + 0.5) * GRID - tile / 2
         self.grid_xy = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
+        self.border = (self.grid_xy.abs() > tile / 2 - 0.75).any(-1)
+        self.uav_goal = None
         k = int(math.ceil(1.2 / GRID))
         r = torch.arange(-k, k + 1, device=device)
         self.window = torch.stack(torch.meshgrid(r, r, indexing="ij"), dim=-1).view(-1, 2)
@@ -189,8 +232,9 @@ class Planner:
         self.nodes = None
 
     def act(self, team: Team) -> tuple[torch.Tensor, torch.Tensor]:
-        self.sensed = team.occ
-        self.occ = inflate(team.occ)
+        self.sensed = team.occ | self.border
+        self.occ = inflate(self.sensed)
+        self.safe = F.max_pool2d(self.sensed.float().unsqueeze(1), 3, 1, 1).squeeze(1) > 0
         if self.method == "prm" and self.nodes is None:
             self._build_roadmap(self.seed)
         if self.count % self.replan_every == 0 or self.goals is None:
@@ -211,7 +255,8 @@ class Planner:
                         "dijkstra_rvo": self._dijkstra_rvo, "prm": self._prm, "boids": self._boids,
                         "consensus": self._consensus}[self.method]
             ugv = self.track(team, velocity(team))
-        uav = uav_velocity(team, self.lim) / self.lim.uav_speed
+        self.uav_goal = uav_goals(team)
+        uav = uav_velocity(team, self.lim, goals=self.uav_goal) / self.lim.uav_speed
         return ugv.clamp(-1, 1), uav.clamp(-1, 1)
 
     def track(self, team: Team, v: torch.Tensor) -> torch.Tensor:
@@ -355,18 +400,20 @@ class Planner:
         clear = torch.full(yaw.shape, 10.0, device=yaw.device)
         own = self.field
         crash = torch.zeros(yaw.shape, dtype=torch.bool, device=yaw.device)
+        close = torch.zeros(yaw.shape, device=yaw.device)
         for _ in range(steps):
             yaw = yaw + ww * dt
             x = x + torch.stack([torch.cos(yaw), torch.sin(yaw)], -1) * vv[:, None] * dt
             idx = cell_of(x, self.m, self.tile)
-            crash |= grid_lookup(self.occ[:, None].expand(-1, x.shape[1], -1, -1), idx).bool()
+            crash |= grid_lookup(self.sensed[:, None].expand(-1, x.shape[1], -1, -1), idx).bool()
+            close += grid_lookup(self.safe[:, None].expand(-1, x.shape[1], -1, -1), idx).float()
             rel = x[:, :, :, None] - team.ugv_xy[:, None, None]
             d = rel.norm(dim=-1)
             mate = ~torch.eye(x.shape[1], dtype=torch.bool, device=x.device)[None, :, None, :]
             clear = torch.minimum(clear, torch.where(mate, d, torch.full_like(d, 10.0)).min(dim=-1).values)
         goal_cost = grid_lookup(own, cell_of(x, self.m, self.tile))
         start = grid_lookup(own, cell_of(team.ugv_xy, self.m, self.tile).unsqueeze(2)).squeeze(2)
-        cost = goal_cost - start[..., None] - 0.2 * clear.clamp(max=1.0) - 0.1 * vv + crash * 1e3
+        cost = goal_cost - start[..., None] - 0.2 * clear.clamp(max=1.0) - 0.1 * vv + crash * 1e3 + 5.0 * close
         cost = cost + (clear < 2 * ROBOT_R + 0.1) * 1e3
         best = cost.argmin(dim=2)
         near = (self.goals - team.ugv_xy).norm(dim=-1) < 1.0

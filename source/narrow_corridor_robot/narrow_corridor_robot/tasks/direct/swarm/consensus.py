@@ -4,7 +4,8 @@ import torch
 
 
 class ConsensusMaps:
-    def __init__(self, num_envs: int, robots: int, n: int, size: float, occ_cell: float, device, goals: int = 0):
+    def __init__(self, num_envs: int, robots: int, n: int, size: float, occ_cell: float, device, goals: int = 0,
+                 occ_min: int = 1, decay: float = 1.0):
         self.E, self.R, self.n, self.size = num_envs, robots, n, size
         self.cell = size / n
         self.m = int(round(size / occ_cell))
@@ -14,7 +15,9 @@ class ConsensusMaps:
         self.heat_t = torch.full(shape, -1.0, device=device)
         self.smoke = torch.zeros(shape, device=device)
         self.smoke_t = torch.full(shape, -1.0, device=device)
-        self.occ = torch.zeros(num_envs, robots, self.m, self.m, dtype=torch.bool, device=device)
+        self.occ_min, self.occ_decay = occ_min, decay
+        self.hits = torch.zeros(num_envs, robots, self.m, self.m, device=device)
+        self.aerial = torch.zeros(num_envs, robots, self.m, self.m, dtype=torch.bool, device=device)
         self.links = torch.zeros(num_envs, robots, robots, dtype=torch.bool, device=device)
         self.rows = torch.arange(num_envs, device=device)
         self.goal = torch.zeros(num_envs, robots, goals, 2, device=device)
@@ -25,7 +28,8 @@ class ConsensusMaps:
         self.heat_t[env_ids] = -1.0
         self.smoke[env_ids] = 0.0
         self.smoke_t[env_ids] = -1.0
-        self.occ[env_ids] = False
+        self.hits[env_ids] = 0.0
+        self.aerial[env_ids] = False
         self.links[env_ids] = False
         self.goal[env_ids] = 0.0
         self.goal_t[env_ids] = -1.0
@@ -51,12 +55,21 @@ class ConsensusMaps:
         age = now[:, None] - stamp
         return xy, (stamp >= 0) & (age < ttl), age
 
-    def mark_occupied(self, robot: int, xy: torch.Tensor, valid: torch.Tensor) -> None:
+    def decay(self) -> None:
+        self.hits *= self.occ_decay
+
+    def mark_occupied(self, robot: int, xy: torch.Tensor, valid: torch.Tensor, persistent: bool = False) -> None:
         idx = torch.floor((xy + self.size / 2) / self.occ_cell).long()
         valid = valid & ((idx >= 0) & (idx < self.m)).all(-1)
         idx = idx.clamp(0, self.m - 1)
         e = self.rows[:, None].expand(-1, xy.shape[1])[valid]
-        self.occ[e, robot, idx[..., 0][valid], idx[..., 1][valid]] = True
+        if persistent:
+            self.aerial[e, robot, idx[..., 0][valid], idx[..., 1][valid]] = True
+            return
+        r = torch.full_like(e, robot)
+        self.hits.index_put_((e, r, idx[..., 0][valid], idx[..., 1][valid]), torch.ones_like(e, dtype=self.hits.dtype),
+                             accumulate=True)
+        self.hits.clamp_(max=50.0)
 
     def connect(self, xy: torch.Tensor, ranges: torch.Tensor, drop: torch.Tensor | None = None) -> torch.Tensor:
         d = (xy[:, :, None] - xy[:, None]).norm(dim=-1)
@@ -85,10 +98,18 @@ class ConsensusMaps:
             goal_t = torch.where(take, self.goal_t[:, j:j + 1], goal_t)
             goal = torch.where(take.unsqueeze(-1), self.goal[:, j:j + 1], goal)
         self.goal, self.goal_t = goal, goal_t
-        occ = self.occ.clone()
+        hits = self.hits.clone()
         for j in range(self.R):
-            occ |= adj[:, :, j, None, None] & self.occ[:, j:j + 1]
-        self.occ = occ
+            hits = torch.where(adj[:, :, j, None, None], torch.maximum(hits, self.hits[:, j:j + 1]), hits)
+        self.hits = hits
+        aerial = self.aerial.clone()
+        for j in range(self.R):
+            aerial |= adj[:, :, j, None, None] & self.aerial[:, j:j + 1]
+        self.aerial = aerial
+
+    @property
+    def occ(self) -> torch.Tensor:
+        return self.aerial | (self.hits >= self.occ_min)
 
     def fused(self, layer: str, robots: slice | None = None) -> torch.Tensor:
         value, stamp = getattr(self, layer), getattr(self, f"{layer}_t")
@@ -96,6 +117,15 @@ class ConsensusMaps:
             value, stamp = value[:, robots], stamp[:, robots]
         best = stamp.argmax(dim=1, keepdim=True)
         return value.gather(1, best).squeeze(1)
+
+    def age(self, layer: str, now: torch.Tensor, robots: slice | None = None, never: float = 1e3) -> torch.Tensor:
+        stamp = getattr(self, f"{layer}_t")
+        stamp = (stamp if robots is None else stamp[:, robots]).amax(dim=1)
+        return torch.where(stamp >= 0, now[:, None, None] - stamp, torch.full_like(stamp, never))
+
+    def own_age(self, layer: str, now: torch.Tensor, never: float = 1e3) -> torch.Tensor:
+        stamp = getattr(self, f"{layer}_t")
+        return torch.where(stamp >= 0, now[:, None, None, None] - stamp, torch.full_like(stamp, never))
 
     def fused_occ(self, robots: slice | None = None) -> torch.Tensor:
         occ = self.occ if robots is None else self.occ[:, robots]

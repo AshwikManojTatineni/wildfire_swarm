@@ -24,6 +24,19 @@ def thermal_readings(fire, hits_w: torch.Tensor, origins: torch.Tensor, ground_z
     return readings, idx[..., 0] * fire.n + idx[..., 1], valid
 
 
+def pool_grid(values: torch.Tensor, out: int) -> torch.Tensor:
+    side = int(round(values.shape[-1] ** 0.5))
+    grid = values.reshape(-1, 1, side, side)
+    pooled = torch.nn.functional.adaptive_max_pool2d(grid, out)
+    return pooled.reshape(*values.shape[:-1], out * out)
+
+
+def aerial_obstacles(hits_w: torch.Tensor, origins: torch.Tensor, ground_z_max: float):
+    local = hits_w - origins.unsqueeze(1)
+    ok = torch.isfinite(local).all(-1) & (local[..., 2] >= ground_z_max)
+    return torch.nan_to_num(local[..., :2]), ok
+
+
 def update_map(map_heat: torch.Tensor, readings: torch.Tensor, flat: torch.Tensor, valid: torch.Tensor, thr: float):
     flat_map = map_heat.view(map_heat.shape[0], -1)
     prev = flat_map.gather(1, flat)
