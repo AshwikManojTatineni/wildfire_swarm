@@ -111,8 +111,9 @@ elif [ "$MODE" = "record" ]; then
     --record "$RESULTS/replay.npz" --headless $TRAIN_ARGS
 elif [ "$MODE" = "compare" ] || [ "$MODE" = "evaluate" ]; then
   if [ "$MODE" = "evaluate" ] && [ ! -f "$RESULTS/replay.npz" ]; then
-    sim scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 --steps 900 \
-      --record "$RESULTS/replay.npz" --headless || echo "Policy recording failed; comparing anyway" >&2
+    timeout -k 60 20m $ISAACLAB -p scripts/skrl/play.py --task "$TASK" --algorithm MAPPO --num_envs 16 \
+      --steps 900 --record "$RESULTS/replay.npz" --headless \
+      || echo "Policy recording failed or passed 20 min; comparing anyway" >&2
   fi
   DONE=$(ls "$RESULTS"/comparison/runs/*.json 2>/dev/null | wc -l)
   if [ "$DONE" -ge 9 ]; then
