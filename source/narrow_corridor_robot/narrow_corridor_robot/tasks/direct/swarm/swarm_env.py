@@ -43,6 +43,9 @@ class SwarmEnv(DirectMARLEnv):
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.unmapped_smoke = torch.zeros_like(self.fire.intensity)
         self.exposed = torch.zeros_like(self.fire.intensity)
+        self.ones = torch.ones_like(self.fire.intensity)
+        self.goal_d = torch.full((E, NUM_UGV), float("nan"), device=dev)
+        self.goal_prev = torch.zeros(E, NUM_UGV, 2, device=dev)
         self.wind = torch.zeros(E, 2, device=dev)
         self.known_ever = torch.zeros(E, n, n, dtype=torch.bool, device=dev)
         self.smoke_phi = torch.full((E,), float("nan"), device=dev)
@@ -55,7 +58,6 @@ class SwarmEnv(DirectMARLEnv):
         self.comm_ranges = torch.where(air[:, None] & air[None], cfg.comm_range_air,
                                        torch.where(air[:, None] | air[None], cfg.comm_range_air_ground,
                                                    cfg.comm_range_ground))
-        self._near_cells = mission.disk_offsets(cfg.suppress_radius, cfg.fire_cell, dev)
         self._here = torch.zeros(1, 2, dtype=torch.long, device=dev)
         Z = cfg.max_zones
         self.zone_xy = torch.zeros(E, Z, 2, device=dev)
@@ -79,7 +81,7 @@ class SwarmEnv(DirectMARLEnv):
         self._wheels = [ugv.find_joints(["left_wheel_joint", "right_wheel_joint"])[0] for ugv in self.ugvs]
         self._step_terms = {k: torch.zeros(E, device=dev) for k in ("removed", "new_hot", "approach", "collisions",
                                                                       "covered", "burnt", "fire_out", "out_of_bounds",
-                                                                      "flipped", "reached", "smoke", "monitor")}
+                                                                      "flipped", "reached", "smoke", "monitor", "goal")}
         self._fire_markers = VisualizationMarkers(cfg.fire_markers) if cfg.show_fire else None
 
     def _setup_scene(self):
@@ -107,7 +109,13 @@ class SwarmEnv(DirectMARLEnv):
 
     def _pre_physics_step(self, actions: dict[str, torch.Tensor]) -> None:
         self.uav_cmd = torch.stack([actions[n] for n in UAV_NAMES], dim=1).clamp(-1.0, 1.0) * self.cfg.uav_max_speed
+        self.uav_cmd = classical.geofence(self._uav_local()[..., :2], self.uav_cmd, TILE / 2)
         a = torch.stack([actions[n] for n in UGV_NAMES], dim=1).clamp(-1.0, 1.0)
+        xy = self._ugv_local()[..., :2]
+        yaw = torch.stack([u.data.heading_w for u in self.ugvs], dim=1)
+        ahead = torch.stack([torch.cos(yaw), torch.sin(yaw)], dim=-1)
+        out = ((xy.abs() > TILE / 2 - classical.FENCE) & (xy * ahead > 0)).any(-1) & (a[..., 0] > 0)
+        a = torch.stack([torch.where(out, torch.zeros_like(a[..., 0]), a[..., 0]), a[..., 1]], dim=-1)
         self.ugv_cmd = a * torch.tensor([self.cfg.ugv_max_speed, self.cfg.ugv_max_yaw_rate], device=self.device)
 
     def _apply_action(self) -> None:
@@ -205,12 +213,18 @@ class SwarmEnv(DirectMARLEnv):
         t["smoke"] = torch.nan_to_num(phi - self.smoke_phi)
         self.smoke_phi = phi
 
-        self.exposed = mission.exposure(self.fire.ever, self.fire.fuel)
-        self.priority = mission.spread_priority(self.map_heat, self.fire.ever, self.fire.fuel, HOT, self.exposed)
+        self.exposed = mission.exposure(self.known_ever, self.ones)
+        self.priority = mission.spread_priority(self.map_heat, self.known_ever, self.ones, HOT, self.exposed)
         dist = mission.fire_reach(self.map_heat, self.fire.centers, ugv[..., :2], HOT, self.priority)
         dist = torch.where((self.map_heat > HOT).flatten(1).any(1), dist, torch.full_like(dist, float("nan")))
         t["approach"] = torch.nan_to_num(self.reach_phi - dist).clamp(-0.2, 0.2)
         self.reach_phi = dist
+        goal_xy, goal_ok, _ = self.maps.own_goals(NUM_UAV, self._now(), c.goal_ttl)
+        goal_d = torch.where(goal_ok, (goal_xy - ugv[..., :2]).norm(dim=-1), torch.full_like(self.goal_d, float("nan")))
+        same = (goal_xy - self.goal_prev).norm(dim=-1) < 1.0
+        step = torch.where(same, self.goal_d - goal_d, torch.zeros_like(goal_d))
+        t["goal"] = torch.nan_to_num(step).clamp(-0.2, 0.2).sum(dim=1)
+        self.goal_d, self.goal_prev = goal_d, goal_xy
         now = self._now()
         active = torch.isfinite(self.zone_t0)
         near = (ugv[:, None, :, :2] - self.zone_xy[:, :, None]).norm(dim=-1).min(dim=-1).values < c.reach_radius
@@ -255,7 +269,6 @@ class SwarmEnv(DirectMARLEnv):
             m.write("heat", i, flat, readings, valid, now)
             tops, high = mission.aerial_obstacles(self.thermals[i].data.ray_hits_w, origins, c.thermal_ground_z)
             m.mark_occupied(i, tops, high, persistent=True)
-        heat = self.fire.intensity.flatten(1)
         _, solid = self._scan()
         rel, ok = [], []
         for i in range(NUM_UGV):
@@ -271,8 +284,6 @@ class SwarmEnv(DirectMARLEnv):
         self.loc.match(m.aerial[:, NUM_UAV:], rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, TILE)
         est = self._ugv_est()
         for i in range(NUM_UGV):
-            flat, valid = mission.cells_around(est[:, i], self._near_cells, self.fire.n, self.fire.cell_m, TILE)
-            m.write("heat", NUM_UAV + i, flat, heat.gather(1, flat), valid, now)
             m.mark_occupied(NUM_UAV + i, est[:, i, None] + rel[:, i], ok[:, i])
         xy = torch.cat([uav[..., :2], est], dim=1)
         flat, valid = mission.cells_around(xy, self._here, self.fire.n, self.fire.cell_m, TILE)
@@ -280,7 +291,7 @@ class SwarmEnv(DirectMARLEnv):
         for r in range(ROBOTS):
             m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
         for i in range(NUM_UAV):
-            prio = mission.spread_priority(m.heat[:, i], self.fire.ever, self.fire.fuel, HOT, self.exposed)
+            prio = mission.spread_priority(m.heat[:, i], self.known_ever, self.ones, HOT, self.exposed)
             goal, ok = classical.dispatch(prio, self.fire.centers, est, m.goal[:, i])
             m.post_goals(i, goal, ok, now)
         drop = self.fire.draw(self.num_envs, ROBOTS, ROBOTS) < c.comm_loss
@@ -290,7 +301,7 @@ class SwarmEnv(DirectMARLEnv):
 
     def _get_observations(self) -> dict[str, torch.Tensor]:
         own = self.maps.heat
-        prio = mission.spread_priority(own, self.fire.ever, self.fire.fuel, HOT, self.exposed)
+        prio = mission.spread_priority(own, self.known_ever, self.ones, HOT, self.exposed)
         prio = prio / prio.flatten(2).max(dim=-1).values.clamp(min=1e-6)[..., None, None]
         E, R, n = own.shape[0], own.shape[1], own.shape[-1]
         pooled = torch.cat([F.adaptive_max_pool2d(own.reshape(E * R, 1, n, n), MAP_POOL).view(E, R, -1),
@@ -328,7 +339,7 @@ class SwarmEnv(DirectMARLEnv):
         team = (c.rew_suppress * t["removed"] + c.rew_detect * t["new_hot"] + c.rew_approach * t["approach"]
                 + c.rew_collision * t["collisions"] + c.rew_cover * t["covered"] + c.rew_burn * t["burnt"]
                 + c.rew_time + c.rew_fire_out * t["fire_out"] + c.rew_reach * t["reached"]
-                + c.rew_smoke * t["smoke"] + c.rew_monitor * t["monitor"]
+                + c.rew_smoke * t["smoke"] + c.rew_monitor * t["monitor"] + c.rew_goal * t["goal"]
                 + c.rew_out_of_bounds * torch.maximum(t["out_of_bounds"], t["flipped"]))
         self.ep_return += team
         self.ep_collisions += t["collisions"]
@@ -399,6 +410,7 @@ class SwarmEnv(DirectMARLEnv):
         self.known_ever[env_ids] = False
         self.smoke_phi[env_ids] = float("nan")
         self.reach_phi[env_ids] = float("nan")
+        self.goal_d[env_ids] = float("nan")
         lo, hi = self.cfg.wind_speed_range
         heading = torch.rand(k, device=self.device) * 2 * torch.pi
         speed = lo + (hi - lo) * torch.rand(k, device=self.device)

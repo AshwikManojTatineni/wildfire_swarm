@@ -90,6 +90,10 @@ wildfire_swarm/
   cells emit smoke, which the wind carries, spreads a little and fades (15 s). Every robot reads the
   smoke where it is and its gradient. UAVs are rewarded for reaching smoke over fire nobody has mapped
   yet, so following the plume upwind leads them to new fires.
+- **Thermal confirmation:** only the UAVs' thermal cameras measure fire intensity. The ground
+  robots carry no thermal sensor: they learn where fire is, and how strong it is, only from the
+  UAV maps relayed to them and the goals the UAVs post. Fire priority uses only what the team has
+  mapped (cells seen hot count as burned), not the true fire state.
 - **Consensus maps:** every robot keeps its own heat map, smoke map (each cell stamped with the time
   it was seen) and a 0.5 m obstacle map with two layers. The aerial layer comes from the UAVs' depth
   view: a ray that stops above 2.2 m hit a trunk, and that cell stays an obstacle. The UAVs fly above
@@ -117,10 +121,18 @@ wildfire_swarm/
   outranks a single hot cell. Targets stay 2 m inside the tile edge.
 - **Drone monitoring:** fires change, so a UAV keeps revisiting them. Every cell of a UAV's map has
   an age (time since anyone saw it). The value of an area is its staleness (age / 20 s, capped at 1)
-  x (0.2 + 4 x heat): unseen forest is worth a little, a burning area seen long ago a lot. Each UAV
-  heads for the best value / (distance + 4) at least 6 m from the other UAVs' choices, so the three
-  spread out and cycle between hotspots; it follows a smoke plume upwind first when there is smoke
-  over fire nobody has mapped. The 8 x 8 priority map is part of every robot's observation.
+  x (0.2 + 4 x heat), plus 1.2 for forest no UAV has ever seen, so the UAVs first explore the whole
+  tile and then cycle between hotspots. Each UAV heads for the best value / (distance + 4) at least
+  6 m from the other UAVs' choices and keeps its current target (1.5x bonus) until it gets there, so
+  it does not switch back and forth.
+- **Smoke seeking:** when a UAV smells smoke (level above 0.05 and a clear gradient) that does not
+  lead to fire already on its map, it climbs the smoke gradient: it sets a target 4 m up the gradient,
+  kept 2 m inside the tile, and holds it for 3 s or until it arrives, so one noisy reading does not
+  turn it around. Its thermal camera then confirms the fire and its intensity, and only then does the
+  fire enter the map and get ground robots.
+- **Geofence:** near the tile edge (1.5 m) any command pointing out of the tile is dropped and a UAV
+  is pushed back in. This applies to the learned policy too, so a policy cannot end the episode by
+  flying a drone off the tile. The 8 x 8 priority map is part of every robot's observation.
 - **Reaching fire spots:** a fire zone counts as reached when a ground robot is within 4 m of it. The
   episode records when each zone ignited and when it was first reached, the time until every zone was
   reached, and the time until the fire was out.
@@ -132,8 +144,9 @@ wildfire_swarm/
   known hotspots (weighted by priority), +10 for each fire zone reached (scaled from 0.5x to 1x by how
   high its priority ranks), +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
   -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
-  The UAVs also earn 20 x the drop in the team's mean monitoring value (fresh looks at stale fire),
-  so hovering over one fire stops paying once it has been seen.
+  The UAVs also earn 20 x the drop in the team's mean monitoring value (fresh looks at stale fire
+  and first looks at unseen forest), so hovering over one fire stops paying once it has been seen.
+  Each ground robot earns +2 per metre it closes on the goal a UAV sent it.
   Progress terms reward a change, not a standing distance, so ending the episode early never pays.
 - **Episode end:** the fire is out, or a robot leaves its tile or flips (-100), or 60 s pass.
 - **Training stops when it converges:** every 240 steps `train.py` compares the mean episode return

@@ -13,6 +13,9 @@ K_TARGETS = 8
 MONITOR_AGE = 20.0
 EDGE = 2.0
 MASS_PER_ROBOT = 1.5
+UNSEEN = 1.2
+SEEK_HOLD = 30
+FENCE = 1.5
 
 METHODS = {
     "apf": "Artificial potential field",
@@ -169,10 +172,19 @@ def ugv_goals(team: Team, previous: torch.Tensor | None = None):
 def monitor_value(heat: torch.Tensor, age: torch.Tensor, unknown: float = 0.2) -> torch.Tensor:
     stale = (age / MONITOR_AGE).clamp(0.0, 1.0)
     fire = torch.where(heat > 0.1, heat, torch.zeros_like(heat))
-    return stale * (unknown + 4.0 * fire)
+    unseen = (age > 10 * MONITOR_AGE).float() * UNSEEN
+    return stale * (unknown + 4.0 * fire) + unseen
 
 
-def uav_goals(team: Team, spacing: float = 6.0, block: int = 5) -> torch.Tensor:
+def geofence(xy: torch.Tensor, v: torch.Tensor, half: float, margin: float = FENCE) -> torch.Tensor:
+    out = (xy.abs() > half - margin) & (xy * v > 0)
+    v = torch.where(out, torch.zeros_like(v), v)
+    back = (xy.abs() > half - margin / 2).float() * -torch.sign(xy)
+    return v + back
+
+
+def uav_goals(team: Team, previous: torch.Tensor | None = None, spacing: float = 6.0, block: int = 5,
+              keep: float = 1.5) -> torch.Tensor:
     heat = team.uav_heat if team.uav_heat is not None else team.heat
     age = team.uav_age if team.uav_age is not None else torch.full_like(heat, MONITOR_AGE)
     value = F.avg_pool2d(monitor_value(heat, age).unsqueeze(1), block, 1, block // 2,
@@ -181,33 +193,40 @@ def uav_goals(team: Team, spacing: float = 6.0, block: int = 5) -> torch.Tensor:
     half = team.tile / 2 - EDGE
     inside = (pts.abs() <= half).all(-1)
     value = torch.where(inside, value, torch.zeros_like(value))
-    rows = torch.arange(value.shape[0], device=value.device)
     goals = torch.zeros_like(team.uav_xy)
     for i in range(team.uav_xy.shape[1]):
         d = (team.uav_xy[:, i, None] - pts[None]).norm(dim=-1)
-        j = (value / (d + 4.0)).argmax(dim=1)
+        score = value / (d + 4.0)
+        if previous is not None:
+            here = (team.uav_xy[:, i] - previous[:, i]).norm(dim=-1, keepdim=True) > 1.5
+            near = (pts[None] - previous[:, i, None]).norm(dim=-1) < spacing / 2
+            score = torch.where(near & here, keep * score, score)
+        j = score.argmax(dim=1)
         goals[:, i] = pts[j]
         near = (pts[None] - pts[j][:, None]).norm(dim=-1) < spacing
         value = torch.where(near, torch.zeros_like(value), value)
     return goals
 
 
-def uav_velocity(team: Team, lim: Limits, smell: float = 0.05, slope: float = 0.01,
-                 goals: torch.Tensor | None = None) -> torch.Tensor:
+def smoke_goal(team: Team, smell: float = 0.05, slope: float = 0.02, step: float = 4.0, radius: float = 4.0):
+    level, grad = team.uav_smoke[..., 0], team.uav_smoke[..., 1:]
+    climb = grad / grad.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    half = team.tile / 2 - EDGE
+    target = (team.uav_xy + step * climb).clamp(-half, half)
+    heat = team.uav_heat if team.uav_heat is not None else team.heat
+    hot = heat.flatten(1) > 0.1
+    d = (target.unsqueeze(2) - team.centers.view(1, 1, -1, 2)).norm(dim=-1)
+    known = torch.where(hot.unsqueeze(1), d, torch.full_like(d, 1e6)).min(dim=-1).values < radius
+    moves = (target - team.uav_xy).norm(dim=-1) > 1.0
+    return target, (level > smell) & (grad.norm(dim=-1) > slope) & ~known & moves
+
+
+def uav_velocity(team: Team, lim: Limits, goals: torch.Tensor | None = None) -> torch.Tensor:
     goals = uav_goals(team) if goals is None else goals
     v = goals - team.uav_xy
-    sweep = v / v.norm(dim=-1, keepdim=True).clamp(min=1.0) * lim.uav_speed
-    level, grad = team.uav_smoke[..., 0], team.uav_smoke[..., 1:]
-    upwind = -team.wind / team.wind.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-    climb = grad / grad.norm(dim=-1, keepdim=True).clamp(min=1e-6) + 0.5 * upwind[:, None]
-    climb = climb / climb.norm(dim=-1, keepdim=True).clamp(min=1e-6)
-    ahead = team.uav_xy + 6.0 * climb
-    hot = team.heat.flatten(1) > 0.1
-    d = (ahead.unsqueeze(2) - team.centers.view(1, 1, -1, 2)).norm(dim=-1)
-    known = (torch.where(hot.unsqueeze(1), d, torch.full_like(d, 1e6)).min(dim=-1).values < 5.0)
-    seek = (level > smell) & (grad.norm(dim=-1) > slope) & ~known
-    v = torch.where(seek.unsqueeze(-1), climb * lim.uav_speed, sweep)
-    return v + 4.0 * Planner._separation(team.uav_xy, 8.0, 0.3)
+    v = v / v.norm(dim=-1, keepdim=True).clamp(min=1.0) * lim.uav_speed
+    v = v + Planner._separation(team.uav_xy, 4.0, 0.3)
+    return geofence(team.uav_xy, v, team.tile / 2)
 
 
 class Planner:
@@ -223,6 +242,8 @@ class Planner:
         self.grid_xy = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
         self.border = (self.grid_xy.abs() > tile / 2 - 0.75).any(-1)
         self.uav_goal = None
+        self.seek_goal = None
+        self.seek_left = None
         k = int(math.ceil(1.2 / GRID))
         r = torch.arange(-k, k + 1, device=device)
         self.window = torch.stack(torch.meshgrid(r, r, indexing="ij"), dim=-1).view(-1, 2)
@@ -255,9 +276,28 @@ class Planner:
                         "dijkstra_rvo": self._dijkstra_rvo, "prm": self._prm, "boids": self._boids,
                         "consensus": self._consensus}[self.method]
             ugv = self.track(team, velocity(team))
-        self.uav_goal = uav_goals(team)
+        self.uav_goal = self._uav_plan(team)
         uav = uav_velocity(team, self.lim, goals=self.uav_goal) / self.lim.uav_speed
+        ugv = self._fence_ugv(team, ugv)
         return ugv.clamp(-1, 1), uav.clamp(-1, 1)
+
+    def _uav_plan(self, team: Team) -> torch.Tensor:
+        target, seek = smoke_goal(team)
+        if self.seek_goal is None or self.seek_goal.shape != target.shape:
+            self.seek_goal = target.clone()
+            self.seek_left = torch.zeros(seek.shape, dtype=torch.long, device=seek.device)
+        self.seek_goal = torch.where(seek.unsqueeze(-1), target, self.seek_goal)
+        self.seek_left = torch.where(seek, torch.full_like(self.seek_left, SEEK_HOLD), self.seek_left - 1)
+        arrived = (self.seek_goal - team.uav_xy).norm(dim=-1) < 1.0
+        self.seek_left = torch.where(arrived & ~seek, torch.zeros_like(self.seek_left), self.seek_left)
+        sweep = uav_goals(team, self.uav_goal)
+        return torch.where((self.seek_left > 0).unsqueeze(-1), self.seek_goal, sweep)
+
+    def _fence_ugv(self, team: Team, ugv: torch.Tensor) -> torch.Tensor:
+        heading = torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
+        out = ((team.ugv_xy.abs() > self.tile / 2 - FENCE) & (team.ugv_xy * heading > 0)).any(-1)
+        forward = torch.where(out & (ugv[..., 0] > 0), torch.zeros_like(ugv[..., 0]), ugv[..., 0])
+        return torch.stack([forward, ugv[..., 1]], dim=-1)
 
     def track(self, team: Team, v: torch.Tensor) -> torch.Tensor:
         speed = v.norm(dim=-1).clamp(max=self.lim.ugv_speed)

@@ -111,3 +111,62 @@ def test_pool_grid_keeps_the_hottest_reading():
     r[1, 140] = 0.9
     out = mission.pool_grid(r, 5)
     assert out.shape == (2, 25) and out[1].max() == pytest.approx(0.9) and out[0].max() == 0
+
+
+def test_unseen_forest_outranks_a_fire_just_seen():
+    heat = torch.zeros(1, 20, 20)
+    heat[0, 10, 10] = 0.8
+    age = torch.full_like(heat, 1e3)
+    age[0, 5:16, 5:16] = 1.0
+    t = team(heat, age, torch.tensor([[[0.5, 0.5]]]))
+    goal = classical.uav_goals(t)[0, 0]
+    assert (goal - torch.tensor([0.5, 0.5])).norm() > 4.0
+
+
+def test_drone_keeps_its_target_until_it_arrives():
+    heat = torch.zeros(1, 20, 20)
+    heat[0, 4, 4] = heat[0, 15, 15] = 0.8
+    age = torch.full_like(heat, 30.0)
+    t = team(heat, age, torch.tensor([[[0.6, 0.6]]]))
+    prev = torch.tensor([[[-5.5, -5.5]]])
+    assert (classical.uav_goals(t, prev)[0, 0] - prev[0, 0]).norm() < 3.0
+
+
+def test_smoke_target_stays_inside_the_tile():
+    heat = torch.zeros(1, 20, 20)
+    t = team(heat, torch.full_like(heat, 1e3), torch.tensor([[[6.0, 0.0]]]))
+    t.uav_smoke = torch.tensor([[[0.5, 0.3, 0.0]]])
+    target, seek = classical.smoke_goal(t)
+    assert target[0, 0, 0] <= 8.0 and not seek[0, 0] or (target[0, 0] - t.uav_xy[0, 0]).norm() > 1.0
+    t.uav_xy = torch.tensor([[[7.9, 0.0]]])
+    _, seek = classical.smoke_goal(t)
+    assert not seek[0, 0]
+
+
+def test_smoke_seek_is_held_through_a_lost_reading():
+    heat = torch.zeros(1, 20, 20)
+    t = team(heat, torch.full_like(heat, 1e3), torch.tensor([[[0.0, 0.0]]]))
+    t.uav_smoke = torch.tensor([[[0.5, 0.3, 0.0]]])
+    p = classical.Planner("apf", 20.0, "cpu")
+    first = p._uav_plan(t).clone()
+    t.uav_smoke = torch.zeros(1, 1, 3)
+    assert torch.allclose(p._uav_plan(t), first)
+
+
+def test_geofence_drops_outward_commands():
+    xy = torch.tensor([[[9.5, 0.0], [0.0, 0.0]]])
+    v = torch.tensor([[[1.0, 0.5], [1.0, 0.5]]])
+    out = classical.geofence(xy, v, 10.0)
+    assert out[0, 0, 0] < 0 and torch.allclose(out[0, 1], v[0, 1])
+
+
+def test_amrs_learn_fire_only_from_drone_thermal():
+    sim = ks.KinematicSwarm(ks.forest_trees(1, 0))
+    sim.reset(0)
+    sim.uav_xy[:] = 9.0
+    sim.fire.intensity[:] = 0.0
+    sim.fire.intensity[0, 10, 10] = 1.0
+    sim.ugv_xy[:] = 0.5
+    sim.maps.reset(torch.arange(1))
+    sim._sense()
+    assert sim.maps.heat[0, sim.nu:].max() == 0.0

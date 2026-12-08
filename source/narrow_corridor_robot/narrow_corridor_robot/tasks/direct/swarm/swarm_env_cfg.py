@@ -219,6 +219,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg):
     rew_reach = 10.0
     rew_smoke = 0.5
     rew_monitor = 20.0
+    rew_goal = 2.0
     rew_out_of_bounds = -100.0
 
     show_fire: bool = False

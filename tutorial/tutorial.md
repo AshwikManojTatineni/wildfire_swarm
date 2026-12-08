@@ -177,8 +177,8 @@ This submits two jobs; the second starts only if the first succeeds:
    moment and its trail, and the fire zones as nodes. Each AMR shows a white ring where it thinks it is
    (its localization estimate) and, when it holds one, an A* path to the goal a drone sent it, labelled
    with the goal's coordinates (cost = distance x (1 + 5 x cost/100), as in Fire as a Service). For the
-   classical methods each UAV has a yellow line to the area it is heading for, a stale hotspot or forest
-   nobody has seen; the learned policy has no explicit UAV target, so its UAVs have none.
+   classical methods each UAV has a yellow line to the area it is heading for: a stale hotspot, forest
+   nobody has seen, or a point up a smoke plume; the learned policy has no explicit UAV target, so its UAVs have none.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
    Jetbot models, moves them through the recording, and renders a 1280 x 720 camera that looks down
    on the canopy, with a close-up of the first drone in the top-right corner. It uses RTX path tracing

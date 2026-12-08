@@ -171,7 +171,7 @@ class IsaacBackend:
         amr, air = slice(self.nu, None), slice(0, self.nu)
         heat = b.maps.fused("heat", amr)
         now = b._now()
-        priority = mission.spread_priority(heat, b.fire.ever, b.fire.fuel, 0.1)
+        priority = mission.spread_priority(heat, b.known_ever, b.ones, 0.1, b.exposed)
         goal, ok, _ = b.maps.own_goals(self.nu, now, b.cfg.goal_ttl)
         return self.classical.Team(b.loc.xy, yaw, vel, uav[..., :2], heat, priority, b.cover, b.fire.centers,
                                    b.maps.fused_occ(), self.tile, mission.smoke_sense(b.smoke, uav[..., :2],

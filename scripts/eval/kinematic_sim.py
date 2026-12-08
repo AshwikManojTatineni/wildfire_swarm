@@ -104,7 +104,6 @@ class KinematicSwarm:
         self.ranges = torch.where(air[:, None] & air[None], CFG["comm_range_air"],
                                   torch.where(air[:, None] | air[None], CFG["comm_range_air_ground"],
                                               CFG["comm_range_ground"]))
-        self.near = mission.disk_offsets(self.c["suppress_radius"], 1.0, device)
         f = int(self.c["footprint"])
         k = torch.arange(-f, f + 1, device=device)
         self.square = torch.stack(torch.meshgrid(k, k, indexing="ij"), dim=-1).view(-1, 2)
@@ -133,6 +132,8 @@ class KinematicSwarm:
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.maps.reset(torch.arange(E, device=dev))
         self.map_heat = torch.zeros_like(self.fire.intensity)
+        self.known = torch.zeros_like(self.fire.intensity, dtype=torch.bool)
+        self.ones = torch.ones_like(self.fire.intensity)
         self.cover = torch.zeros(E, self.c["sections"], self.c["sections"], device=dev)
         self.zone_xy = torch.zeros(E, Z, 2, device=dev)
         self.zone_t0 = torch.full((E, Z), float("inf"), device=dev)
@@ -185,8 +186,6 @@ class KinematicSwarm:
         est = self.loc.xy
         self.loc_err += self.loc.error(self.ugv_xy) * self.dt
         for i in range(self.ng):
-            flat, valid = mission.cells_around(est[:, i], self.near, n, 1.0, tile)
-            m.write("heat", self.nu + i, flat, heat.gather(1, flat), valid, now)
             m.mark_occupied(self.nu + i, est[:, i, None] + rel[:, i], ok[:, i])
         xy = torch.cat([self.uav_xy, est], dim=1)
         flat, valid = mission.cells_around(xy, self.here, n, 1.0, tile)
@@ -194,15 +193,16 @@ class KinematicSwarm:
         for r in range(self.R):
             m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
         for i in range(self.nu):
-            prio = mission.spread_priority(m.heat[:, i], self.fire.ever, self.fire.fuel, HOT)
+            prio = mission.spread_priority(m.heat[:, i], self.known, self.ones, HOT)
             goal, ok = classical.dispatch(prio, self.fire.centers, est, m.goal[:, i])
             m.post_goals(i, goal, ok, now)
         m.connect(torch.cat([self.uav_xy, self.ugv_xy], dim=1), self.ranges,
                   self.fire.draw(self.E, self.R, self.R) < self.c["comm_loss"])
         m.exchange()
         self.map_heat = m.fused("heat")
+        self.known |= self.map_heat > HOT
         self.amr_heat = m.fused("heat", slice(self.nu, None))
-        self.priority = mission.spread_priority(self.amr_heat, self.fire.ever, self.fire.fuel, HOT)
+        self.priority = mission.spread_priority(self.amr_heat, self.known, self.ones, HOT)
         self.goal, self.goal_ok, _ = m.own_goals(self.nu, now, self.c["goal_ttl"])
 
     def team(self):
