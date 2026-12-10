@@ -9,6 +9,7 @@ from isaaclab.assets import Articulation
 from isaaclab.envs import DirectMARLEnv
 from isaaclab.markers import VisualizationMarkers
 from isaaclab.sensors import RayCaster
+from isaaclab.utils.warp import raycast_mesh
 
 from . import mission
 from .swarm_core import HOT, ROBOTS, SwarmCore
@@ -28,7 +29,7 @@ class SwarmEnv(DirectMARLEnv, SwarmCore):
         self._uav_mass = self.uavs[0].root_physx_view.get_masses()[0].sum().item()
         self._uav_inertia = self.uavs[0].data.default_inertia[0].sum(0)[[0, 4, 8]].to(dev)
         self._gravity = torch.tensor(self.sim.cfg.gravity, device=dev).norm().item()
-        self._wheels = [ugv.find_joints(["left_wheel_joint", "right_wheel_joint"])[0] for ugv in self.ugvs]
+        self._wheels = [ugv.find_joints(["joint_wheel_left", "joint_wheel_right"])[0] for ugv in self.ugvs]
         self._fire_markers = VisualizationMarkers(cfg.fire_markers) if cfg.show_fire else None
 
     def _setup_scene(self):
@@ -77,6 +78,20 @@ class SwarmEnv(DirectMARLEnv, SwarmCore):
 
     def _thermal_hits(self, i: int) -> torch.Tensor:
         return self.thermals[i].data.ray_hits_w
+
+    def _terrain_heights(self, env_ids: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+        mesh = RayCaster.meshes.get(self.cfg.terrain.prim_path)
+        if mesh is None:
+            return torch.zeros(xy.shape[:-1], device=self.device)
+        o = self._origins()[env_ids]
+        shape = xy.shape[:-1]
+        flat = xy.reshape(len(env_ids), -1, 2) + o[:, None, :2]
+        starts = torch.cat([flat, (o[:, 2:3] + 50.0).unsqueeze(1).expand(-1, flat.shape[1], -1)], dim=-1)
+        dirs = torch.zeros_like(starts)
+        dirs[..., 2] = -1.0
+        hits = raycast_mesh(starts, dirs, max_dist=100.0, mesh=mesh)[0]
+        z = torch.nan_to_num(hits[..., 2] - o[:, 2:3], posinf=0.0, neginf=0.0)
+        return z.view(shape)
 
     def _lidar_data(self, i: int, high: bool) -> tuple[torch.Tensor, torch.Tensor]:
         lidar = (self.lidars_hi if high else self.lidars)[i]
@@ -135,7 +150,7 @@ class SwarmEnv(DirectMARLEnv, SwarmCore):
             ugv.write_joint_state_to_sim(ugv.data.default_joint_pos[env_ids], ugv.data.default_joint_vel[env_ids],
                                          None, env_ids)
 
-        self._reset_mission(env_ids, ugv_xy)
+        self._reset_mission(env_ids, ugv_xy, uav_xyz[..., :2])
 
     def _show_fire(self) -> None:
         heat = self.fire.intensity[0].flatten()

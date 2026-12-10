@@ -46,7 +46,9 @@ class SwarmCore:
 
     def _init_mission(self) -> None:
         cfg, E, dev = self.cfg, self.num_envs, self.device
-        self.fire = FireGrid(E, TILE, cfg.fire_cell, dev, spread_prob=cfg.fire_spread_prob)
+        self.fire = FireGrid(E, TILE, cfg.fire_cell, dev, spread_prob=cfg.fire_spread_prob, model=cfg.fire_model,
+                             ca_period_s=cfg.fire_ca_period, spot_rate=cfg.fire_spot_rate,
+                             spot_dist=cfg.fire_spot_dist)
         self.fire.seed(cfg.seed if cfg.seed is not None else 0)
         self.map_heat = torch.zeros_like(self.fire.intensity)
         self.cover = torch.zeros(E, SECTIONS, SECTIONS, device=dev)
@@ -70,6 +72,8 @@ class SwarmCore:
         self.monitor_phi = torch.full((E,), float("nan"), device=dev)
         self.loc = Localizer(E, NUM_UGV, dev, cfg.gps_sigma, cfg.gps_period, cfg.gps_gain, cfg.odom_noise,
                              match_gain=cfg.match_gain, seed=cfg.seed if cfg.seed is not None else 0)
+        self.uav_loc = Localizer(E, NUM_UAV, dev, cfg.uav_gps_sigma, cfg.uav_gps_period, cfg.uav_gps_gain,
+                                 0.02, seed=(cfg.seed if cfg.seed is not None else 0) + 7)
         self.ep_loc_err = torch.zeros(E, device=dev)
         air = torch.arange(ROBOTS, device=dev) < NUM_UAV
         self.comm_ranges = torch.where(air[:, None] & air[None], cfg.comm_range_air,
@@ -118,6 +122,9 @@ class SwarmCore:
 
     def _thermal_hits(self, i: int) -> torch.Tensor:
         raise NotImplementedError
+
+    def _terrain_heights(self, env_ids: torch.Tensor, xy: torch.Tensor) -> torch.Tensor:
+        return torch.zeros(xy.shape[:-1], device=self.device)
 
     def _lidar_data(self, i: int, high: bool) -> tuple[torch.Tensor, torch.Tensor]:
         raise NotImplementedError
@@ -173,8 +180,17 @@ class SwarmCore:
         self.zone_t0[e, slot] = self._now()[e]
         self.zone_reach_t[e, slot] = float("inf")
 
+    def _thermal_hits_est(self, i: int) -> torch.Tensor:
+        hits = self._thermal_hits(i)
+        err = self._uav_est()[:, i] - self._uav_local()[:, i, :2]
+        return torch.cat([hits[..., :2] + err.unsqueeze(1), hits[..., 2:]], dim=-1)
+
     def _thermal(self, i: int):
-        return mission.thermal_readings(self.fire, self._thermal_hits(i), self._origins(), self.cfg.thermal_ground_z)
+        return mission.thermal_readings(self.fire, self._thermal_hits_est(i), self._origins(),
+                                        self.cfg.thermal_ground_z)
+
+    def _uav_est(self) -> torch.Tensor:
+        return self.uav_loc.xy
 
     def _ugv_est(self) -> torch.Tensor:
         return self.loc.xy
@@ -191,7 +207,13 @@ class SwarmCore:
         self._add_zones(ids, self.fire.ignite(ids, 1, c.ignition_min_radius, START_XY, score[ids],
                                               edge=c.ignition_edge))
         self.zones[ids] += 1
-        self.fire.step(dt)
+        self.fire.step(dt, self.wind)
+        spots = self.fire.take_spots().flatten(1)
+        has = spots.any(1) & (self.zones < c.max_zones)
+        sid = has.nonzero().flatten()
+        if len(sid):
+            self._add_zones(sid, spots[sid].float().argmax(1, keepdim=True))
+            self.zones[sid] += 1
         ugv = self._ugv_local()
         speed = self._ugv_vel()[..., :2].norm(dim=-1)
         dwell = speed < self.cfg.dwell_speed
@@ -264,10 +286,12 @@ class SwarmCore:
                                                  self.step_dt, TILE, c.smoke_tau)
         origins = self._origins()
         m.decay()
+        self.uav_loc.predict(self._uav_vel()[..., :2], self.step_dt)
+        self.uav_loc.gps(uav[..., :2], self.step_dt)
         for i in range(NUM_UAV):
             readings, flat, valid = self._thermal(i)
             m.write("heat", i, flat, readings, valid, now)
-            tops, high = mission.aerial_obstacles(self._thermal_hits(i), origins, c.thermal_ground_z)
+            tops, high = mission.aerial_obstacles(self._thermal_hits_est(i), origins, c.thermal_ground_z)
             m.mark_occupied(i, tops, high, persistent=True)
         _, solid = self._scan()
         rel, ok = [], []
@@ -280,12 +304,13 @@ class SwarmCore:
         rel, ok = torch.stack(rel, 1), torch.stack(ok, 1)
         vel = self._ugv_vel()[..., :2]
         self.loc.predict(vel, self.step_dt)
-        self.loc.gps(ugv[..., :2], self.step_dt)
+        if c.ugv_gps:
+            self.loc.gps(ugv[..., :2], self.step_dt)
         self.loc.match(m.aerial[:, NUM_UAV:], rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, TILE)
         est = self._ugv_est()
         for i in range(NUM_UGV):
             m.mark_occupied(NUM_UAV + i, est[:, i, None] + rel[:, i], ok[:, i])
-        xy = torch.cat([uav[..., :2], est], dim=1)
+        xy = torch.cat([self._uav_est(), est], dim=1)
         flat, valid = mission.cells_around(xy, self._here, self.fire.n, self.fire.cell_m, TILE)
         sensed = mission.sample_field(self.smoke, xy, TILE).clamp(min=0)
         for r in range(ROBOTS):
@@ -307,7 +332,8 @@ class SwarmCore:
         pooled = torch.cat([F.adaptive_max_pool2d(own.reshape(E * R, 1, n, n), MAP_POOL).view(E, R, -1),
                             F.adaptive_max_pool2d(prio.reshape(E * R, 1, n, n), MAP_POOL).view(E, R, -1),
                             self.cover.flatten(1).unsqueeze(1).expand(-1, R, -1)], dim=-1)
-        uav, ugv = self._uav_local(), self._ugv_local()
+        uav, ugv = self._uav_local().clone(), self._ugv_local()
+        uav[..., :2] = self._uav_est()
         est = self._ugv_est()
         xy = torch.cat([uav[..., :2], ugv[..., :2]], dim=1)
         smell = mission.smoke_sense(self.smoke, xy, TILE)
@@ -366,9 +392,10 @@ class SwarmCore:
             ugv_yaw.append(torch.rand(k, device=dev) * 2 * torch.pi - torch.pi)
         return uav, torch.stack(ugv_xy, dim=1), torch.stack(ugv_yaw, dim=1)
 
-    def _reset_mission(self, env_ids: torch.Tensor, ugv_xy: torch.Tensor) -> None:
+    def _reset_mission(self, env_ids: torch.Tensor, ugv_xy: torch.Tensor, uav_xy: torch.Tensor) -> None:
         k = len(env_ids)
         self.loc.reset(env_ids, ugv_xy)
+        self.uav_loc.reset(env_ids, uav_xy)
         self.monitor_phi[env_ids] = float("nan")
         self.ep_loc_err[env_ids] = 0.0
         self.zone_t0[env_ids] = float("inf")
@@ -382,6 +409,9 @@ class SwarmCore:
         pick = self.fire.reset(env_ids, self.cfg.num_ignitions, self.cfg.ignition_min_radius, START_XY,
                                self.cfg.ignition_edge)
         self._add_zones(env_ids, pick)
+        z = self._terrain_heights(env_ids, self.fire.centers.expand(k, -1, -1, -1))
+        self.fire.set_terrain(env_ids, -F.max_pool2d(-z.unsqueeze(1), 3, 1, 1).squeeze(1))
+        self.fire.take_spots()
         self.map_heat[env_ids] = 0.0
         self.maps.reset(env_ids)
         self.smoke[env_ids] = 0.0
@@ -438,7 +468,8 @@ class SwarmCore:
 
     def team_state(self) -> classical.Team:
         nu = NUM_UAV
-        uav = self._uav_local()
+        uav = self._uav_local().clone()
+        uav[..., :2] = self._uav_est()
         amr, air = slice(nu, None), slice(0, nu)
         heat = self.maps.fused("heat", amr)
         now = self._now()
@@ -447,7 +478,9 @@ class SwarmCore:
         return classical.Team(self.loc.xy, self._ugv_yaw(), self._ugv_vel()[..., :2], uav[..., :2], heat, priority,
                               self.cover, self.fire.centers, self.maps.fused_occ(), TILE,
                               mission.smoke_sense(self.smoke, uav[..., :2], TILE), self.wind, goal, ok,
-                              self.maps.fused("heat", air), self.maps.age("heat", now, air))
+                              self.maps.fused("heat", air), self.maps.age("heat", now, air),
+                              mission.spot_risk(self.maps.fused("heat", air), self.wind, TILE,
+                                                self.cfg.fire_spot_dist))
 
     def map_frame(self, k: int = 0, planner=None) -> dict:
         import numpy as np

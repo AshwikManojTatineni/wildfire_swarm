@@ -29,19 +29,23 @@ class ForestTerrainCfg(SubTerrainBaseCfg, ForestParams):
     function = forest_tile
 
 
-JETBOT_CFG = ArticulationCfg(
+CARTER_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
-        usd_path=f"{ROBOTS}/NVIDIA/Jetbot/jetbot.usd",
+        usd_path=f"{ROBOTS}/NVIDIA/NovaCarter/nova_carter.usd",
         activate_contact_sensors=False,
     ),
-    actuators={"wheels": ImplicitActuatorCfg(joint_names_expr=[".*_wheel_joint"], stiffness=0.0, damping=None)},
+    actuators={
+        "wheels": ImplicitActuatorCfg(joint_names_expr=["joint_wheel_.*"], stiffness=0.0, damping=None),
+        "casters": ImplicitActuatorCfg(joint_names_expr=["joint_caster_.*", "joint_swing_.*"], stiffness=None,
+                                       damping=None),
+    },
 )
 
 
 def _ugv_cfg(i: int) -> ArticulationCfg:
-    return JETBOT_CFG.replace(
+    return CARTER_CFG.replace(
         prim_path=f"/World/envs/env_.*/UGV_{i}",
-        init_state=ArticulationCfg.InitialStateCfg(pos=(START_XY[0], START_XY[1] + 0.5 * (i - 2.5), 0.05)),
+        init_state=ArticulationCfg.InitialStateCfg(pos=(START_XY[0], START_XY[1] + 1.2 * (i - 1.5), 0.05)),
     )
 
 
@@ -68,7 +72,7 @@ def _thermal_cfg(i: int) -> RayCasterCfg:
 
 def _lidar_cfg(i: int, z: float = SwarmParams.lidar_heights[0]) -> RayCasterCfg:
     return RayCasterCfg(
-        prim_path=f"/World/envs/env_.*/UGV_{i}",
+        prim_path=f"/World/envs/env_.*/UGV_{i}/chassis_link",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, z)),
         ray_alignment="yaw",
         pattern_cfg=patterns.LidarPatternCfg(
@@ -117,8 +121,6 @@ class SwarmEnvCfg(DirectMARLEnvCfg, SwarmParams):
     ugv_1: ArticulationCfg = _ugv_cfg(1)
     ugv_2: ArticulationCfg = _ugv_cfg(2)
     ugv_3: ArticulationCfg = _ugv_cfg(3)
-    ugv_4: ArticulationCfg = _ugv_cfg(4)
-    ugv_5: ArticulationCfg = _ugv_cfg(5)
 
     thermal_0: RayCasterCfg = _thermal_cfg(0)
     thermal_1: RayCasterCfg = _thermal_cfg(1)
@@ -127,14 +129,10 @@ class SwarmEnvCfg(DirectMARLEnvCfg, SwarmParams):
     lidar_1: RayCasterCfg = _lidar_cfg(1)
     lidar_2: RayCasterCfg = _lidar_cfg(2)
     lidar_3: RayCasterCfg = _lidar_cfg(3)
-    lidar_4: RayCasterCfg = _lidar_cfg(4)
-    lidar_5: RayCasterCfg = _lidar_cfg(5)
     lidar_hi_0: RayCasterCfg = _lidar_cfg(0, SwarmParams.lidar_heights[1])
     lidar_hi_1: RayCasterCfg = _lidar_cfg(1, SwarmParams.lidar_heights[1])
     lidar_hi_2: RayCasterCfg = _lidar_cfg(2, SwarmParams.lidar_heights[1])
     lidar_hi_3: RayCasterCfg = _lidar_cfg(3, SwarmParams.lidar_heights[1])
-    lidar_hi_4: RayCasterCfg = _lidar_cfg(4, SwarmParams.lidar_heights[1])
-    lidar_hi_5: RayCasterCfg = _lidar_cfg(5, SwarmParams.lidar_heights[1])
     show_fire: bool = False
     fire_markers: VisualizationMarkersCfg = VisualizationMarkersCfg(
         prim_path="/Visuals/Fire",
@@ -148,5 +146,5 @@ class SwarmEnvCfg(DirectMARLEnvCfg, SwarmParams):
         },
     )
     viewer: ViewerCfg = ViewerCfg(
-        eye=(-2.5, -2.5, 1.8), lookat=(0.0, 0.0, 0.0), origin_type="asset_root", asset_name="ugv_0", env_index=0
+        eye=(-4.0, -4.0, 2.5), lookat=(0.0, 0.0, 0.0), origin_type="asset_root", asset_name="ugv_0", env_index=0
     )

@@ -1,6 +1,7 @@
 import argparse
 import importlib
 import json
+import math
 import os
 import sys
 import time
@@ -10,20 +11,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SWARM = ROOT / "source/narrow_corridor_robot/narrow_corridor_robot/tasks/direct/swarm"
 
-parser = argparse.ArgumentParser(description="Run the wildfire swarm mission on Isaac Sim 6.2 with Pegasus Iris UAVs.")
+parser = argparse.ArgumentParser(description="Wildfire swarm on Isaac Sim 6.2: Pegasus Iris UAVs and Nova Carter AMRs.")
 parser.add_argument("--method", default="dijkstra", help="Classical planner name, 'policy' or 'random'.")
 parser.add_argument("--checkpoint", default=None, help="skrl MAPPO checkpoint for --method policy.")
 parser.add_argument("--steps", type=int, default=600, help="Mission steps (10 per simulated second).")
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--out", default="logs/pegasus", help="Results directory.")
 parser.add_argument("--asset_root", default=os.environ.get("NCR_ASSET_ROOT", ""), help="Folder holding Robots/.")
+parser.add_argument("--thermal", choices=["camera", "rays"], default="camera",
+                    help="camera: RTX depth camera under each Iris; rays: warp rays like the Isaac Lab sensor.")
+parser.add_argument("--thermal_res", type=int, default=128, help="Thermal camera resolution (square).")
+parser.add_argument("--no_canopy", action="store_true", help="Leave out the visual tree crowns.")
+parser.add_argument("--video", action="store_true", help="Write a chase-camera RGB + thermal video.")
+parser.add_argument("--video_res", type=int, nargs=2, default=[1280, 720])
 parser.add_argument("--frame_every", type=int, default=1, help="Mission steps between replay frames.")
 parser.add_argument("--gui", action="store_true", help="Open the Isaac Sim window.")
 args = parser.parse_args()
 
 from isaacsim import SimulationApp
 
-app = SimulationApp({"headless": not args.gui})
+app = SimulationApp({"headless": not args.gui, "renderer": "RaytracedLighting",
+                     "width": args.video_res[0], "height": args.video_res[1]})
 
 import numpy as np
 import torch
@@ -32,6 +40,7 @@ from pxr import Gf, PhysxSchema, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade, Vt
 from scipy.spatial.transform import Rotation
 
 import isaacsim.core.experimental.utils.stage as stage_utils
+import omni.replicator.core as rep
 from isaacsim.core.experimental.prims import Articulation, XformPrim
 from pegasus.simulator.logic.backends.backend import Backend, BackendConfig
 from pegasus.simulator.logic.interface.pegasus_interface import PegasusInterface
@@ -51,6 +60,7 @@ def swarm_modules():
 M = swarm_modules()
 core, P, classical = M["swarm_core"], M["swarm_params"], M["classical"]
 NUM_UAV, NUM_UGV, TILE = P.NUM_UAV, P.NUM_UGV, P.TILE
+THERMAL_SIDE = int(round(math.sqrt(len(core.thermal_pattern(types.SimpleNamespace(**P.params_dict()), "cpu")[0]))))
 wp.init()
 
 
@@ -138,30 +148,188 @@ def forest_world(seed: int):
     np.random.seed(seed)
     rng = np.random.default_rng(seed)
     meshes, _ = M["forest"].forest_tile(rng.uniform(0.0, 1.0), P.forest_cfg())
+    shift = np.array([TILE / 2, TILE / 2, 0.0], np.float32)
+    parts = [(np.asarray(m.vertices, np.float32) - shift, np.asarray(m.faces, np.int64)) for m in meshes]
+    return parts
+
+
+def merge(parts):
     verts, faces, offset = [], [], 0
-    for m in meshes:
-        verts.append(np.asarray(m.vertices, np.float32) - np.array([TILE / 2, TILE / 2, 0.0], np.float32))
-        faces.append(np.asarray(m.faces, np.int64) + offset)
-        offset += len(m.vertices)
+    for v, f in parts:
+        verts.append(v)
+        faces.append(f + offset)
+        offset += len(v)
     return np.concatenate(verts), np.concatenate(faces)
 
 
-def add_ground(stage, verts, faces):
-    mesh = UsdGeom.Mesh.Define(stage, "/World/ground/terrain")
+def preview_material(stage, path, color, roughness=0.8, emissive_from_primvar=False):
+    mat = UsdShade.Material.Define(stage, path)
+    shader = UsdShade.Shader.Define(stage, f"{path}/Surface")
+    shader.CreateIdAttr("UsdPreviewSurface")
+    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
+    if emissive_from_primvar:
+        color_reader = UsdShade.Shader.Define(stage, f"{path}/Color")
+        color_reader.CreateIdAttr("UsdPrimvarReader_float3")
+        color_reader.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("displayColor")
+        out = color_reader.CreateOutput("result", Sdf.ValueTypeNames.Float3)
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(out)
+        shader.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(out)
+        alpha_reader = UsdShade.Shader.Define(stage, f"{path}/Alpha")
+        alpha_reader.CreateIdAttr("UsdPrimvarReader_float")
+        alpha_reader.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("displayOpacity")
+        alpha = alpha_reader.CreateOutput("result", Sdf.ValueTypeNames.Float)
+        shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(alpha)
+        shader.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(0.05)
+    else:
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*color))
+    mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+    return mat
+
+
+def add_mesh(stage, path, verts, faces, material=None, collide=True):
+    mesh = UsdGeom.Mesh.Define(stage, path)
     mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(verts, np.float32)))
     mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(faces), 3, np.int32)))
     mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(faces.flatten().astype(np.int32)))
-    mesh.CreateDisplayColorAttr([Gf.Vec3f(0.25, 0.35, 0.2)])
+    mesh.CreateSubdivisionSchemeAttr("none")
     prim = mesh.GetPrim()
-    UsdPhysics.CollisionAPI.Apply(prim)
-    UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr("none")
-    material = UsdShade.Material.Define(stage, "/World/ground/physics_material")
-    api = UsdPhysics.MaterialAPI.Apply(material.GetPrim())
+    if collide:
+        UsdPhysics.CollisionAPI.Apply(prim)
+        UsdPhysics.MeshCollisionAPI.Apply(prim).CreateApproximationAttr("none")
+    if material is not None:
+        UsdShade.MaterialBindingAPI.Apply(prim).Bind(material)
+    return mesh
+
+
+def canopy_meshes(parts):
+    import trimesh
+
+    out = []
+    for v, _ in parts[1:]:
+        lo, hi = v.min(0), v.max(0)
+        h = hi[2] - lo[2]
+        if h < 2.0:
+            continue
+        r = (hi[0] - lo[0]) / 2
+        x, y = (lo[:2] + hi[:2]) / 2
+        if r / h > 0.03:
+            crown = trimesh.creation.cone(radius=0.28 * h, height=0.65 * h, sections=10)
+            crown.apply_translation((x, y, hi[2] - 0.7 * h))
+        else:
+            crown = trimesh.creation.icosphere(subdivisions=1, radius=0.22 * h)
+            crown.apply_translation((x, y, hi[2] - 0.15 * h))
+        out.append((np.asarray(crown.vertices, np.float32), np.asarray(crown.faces, np.int64)))
+    return out
+
+
+def build_scene(stage, parts, canopy):
+    ground_mat = preview_material(stage, "/World/Looks/ground", (0.24, 0.2, 0.12), 0.95)
+    bark = preview_material(stage, "/World/Looks/bark", (0.28, 0.2, 0.13), 0.9)
+    leaves = preview_material(stage, "/World/Looks/leaves", (0.1, 0.25, 0.08), 0.85)
+    add_mesh(stage, "/World/ground/terrain", *parts[0], material=ground_mat)
+    if len(parts) > 1:
+        add_mesh(stage, "/World/ground/trees", *merge(parts[1:]), material=bark)
+    if canopy:
+        crowns = canopy_meshes(parts)
+        if crowns:
+            add_mesh(stage, "/World/Visuals/crowns", *merge(crowns), material=leaves, collide=False)
+    phys = UsdShade.Material.Define(stage, "/World/Looks/ground_physics")
+    api = UsdPhysics.MaterialAPI.Apply(phys.GetPrim())
     api.CreateStaticFrictionAttr(1.0)
     api.CreateDynamicFrictionAttr(1.0)
-    PhysxSchema.PhysxMaterialAPI.Apply(material.GetPrim())
-    UsdShade.MaterialBindingAPI.Apply(prim).Bind(material, UsdShade.Tokens.weakerThanDescendants, "physics")
-    UsdLux.DomeLight.Define(stage, Sdf.Path("/World/Light")).CreateIntensityAttr(2000.0)
+    PhysxSchema.PhysxMaterialAPI.Apply(phys.GetPrim())
+    for p in ("/World/ground/terrain", "/World/ground/trees"):
+        prim = stage.GetPrimAtPath(p)
+        if prim.IsValid():
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(phys, UsdShade.Tokens.weakerThanDescendants, "physics")
+    UsdLux.DomeLight.Define(stage, Sdf.Path("/World/Sky")).CreateIntensityAttr(900.0)
+    sun = UsdLux.DistantLight.Define(stage, Sdf.Path("/World/Sun"))
+    sun.CreateIntensityAttr(2500.0)
+    sun.CreateAngleAttr(1.0)
+    sun.CreateColorAttr(Gf.Vec3f(1.0, 0.93, 0.8))
+    UsdGeom.Xformable(sun).AddRotateXYZOp().Set(Gf.Vec3f(-45.0, 20.0, 30.0))
+
+
+class FireOverlay:
+    def __init__(self, stage, fire, elev):
+        n, c = fire.n, fire.cell_m
+        centers = fire.centers.cpu().numpy().reshape(-1, 2)
+        z = elev.cpu().numpy().reshape(-1) + 0.04
+        h = c / 2
+        corners = np.array([[-h, -h], [h, -h], [h, h], [-h, h]], np.float32)
+        verts = np.concatenate([np.c_[centers + o, z] for o in corners])
+        k = np.arange(n * n)
+        quads = np.stack([k, k + n * n, k + 2 * n * n, k + 3 * n * n], 1)
+        faces = np.concatenate([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]])
+        mat = preview_material(stage, "/World/Looks/fire", (1.0, 0.4, 0.0), 0.6, emissive_from_primvar=True)
+        self.mesh = add_mesh(stage, "/World/Visuals/fire", verts, faces, material=mat, collide=False)
+        self.color = self.mesh.CreateDisplayColorPrimvar(UsdGeom.Tokens.uniform)
+        self.alpha = self.mesh.CreateDisplayOpacityPrimvar(UsdGeom.Tokens.uniform)
+        self.fire = fire
+
+    def update(self):
+        f = self.fire
+        heat = f.intensity[0].flatten().cpu().numpy()
+        burnt = (f.ever[0] & ~f.burning()[0]).flatten().cpu().numpy()
+        color = np.zeros((len(heat), 3), np.float32)
+        alpha = np.zeros(len(heat), np.float32)
+        lit = heat > f.extinguish_below
+        color[lit] = np.c_[4.0 + 8.0 * heat[lit], 1.0 + 3.0 * heat[lit], 0.1 * heat[lit]]
+        alpha[lit] = 1.0
+        color[burnt] = (0.03, 0.025, 0.02)
+        alpha[burnt] = 1.0
+        color, alpha = np.concatenate([color, color]), np.concatenate([alpha, alpha])
+        self.color.Set(Vt.Vec3fArray.FromNumpy(color))
+        self.alpha.Set(Vt.FloatArray.FromNumpy(alpha))
+
+
+def look_at_quat_wxyz(eye, target):
+    fwd = np.asarray(target, float) - np.asarray(eye, float)
+    fwd /= np.linalg.norm(fwd)
+    right = np.cross(fwd, [0.0, 0.0, 1.0])
+    right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    q = Rotation.from_matrix(np.c_[right, up, -fwd]).as_quat()
+    return np.array([q[3], q[0], q[1], q[2]])
+
+
+class ThermalCamera:
+    def __init__(self, stage, body_path, res, fov_deg=62.0, offset_z=-0.12):
+        self.path = f"{body_path}/thermal_cam"
+        cam = UsdGeom.Camera.Define(stage, self.path)
+        aperture = 20.955
+        self.focal = aperture / (2.0 * math.tan(math.radians(fov_deg) / 2))
+        cam.CreateFocalLengthAttr(self.focal)
+        cam.CreateHorizontalApertureAttr(aperture)
+        cam.CreateVerticalApertureAttr(aperture)
+        cam.CreateClippingRangeAttr(Gf.Vec2f(0.05, 200.0))
+        UsdGeom.Xformable(cam).AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, offset_z))
+        self.offset_z = offset_z
+        self.res = res
+        self.rp = rep.create.render_product(self.path, (res, res))
+        self.depth = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane")
+        self.depth.attach([self.rp])
+        f = self.focal / aperture * res
+        u = np.arange(res) + 0.5
+        self.ray_x = (u - res / 2) / f
+        self.ray_y = -(u - res / 2) / f
+
+    def points(self, pos, quat_xyzw, rows=None, cols=None):
+        d = self.depth.get_data()
+        if d is None or np.size(d) == 0:
+            return None
+        d = np.asarray(d, np.float32).reshape(self.res, self.res)
+        rows = np.arange(self.res) if rows is None else rows
+        cols = np.arange(self.res) if cols is None else cols
+        dd = d[np.ix_(rows, cols)]
+        x = self.ray_x[cols][None, :] * dd
+        y = self.ray_y[rows][:, None] * dd
+        pc = np.stack([x, y, -dd], -1).reshape(-1, 3)
+        R = Rotation.from_quat(quat_xyzw)
+        pw = R.apply(pc + np.array([0.0, 0.0, self.offset_z])) + pos
+        bad = ~np.isfinite(dd.reshape(-1)) | (dd.reshape(-1) < 1.0) | (dd.reshape(-1) > 60.0)
+        pw[bad] = np.inf
+        return pw
 
 
 def yaw_quat_wxyz(yaw: torch.Tensor) -> torch.Tensor:
@@ -179,10 +347,10 @@ class PegasusSwarm(core.SwarmCore):
         self.extras = {}
         torch.manual_seed(seed)
         self._init_mission()
-        self.verts, self.faces = forest_world(seed)
+        parts = forest_world(seed)
+        self.verts, self.faces = merge(parts)
         self.caster = RayCaster(self.verts, self.faces, self.device)
-        starts, dirs = core.thermal_pattern(self.cfg, self.device)
-        self.thermal_starts, self.thermal_dirs = starts, dirs
+        self.thermal_starts, self.thermal_dirs = core.thermal_pattern(self.cfg, self.device)
         self.lidar_dirs = core.lidar_pattern(P.LIDAR_SCAN, self.device)
 
         self.pg = PegasusInterface()
@@ -190,11 +358,11 @@ class PegasusSwarm(core.SwarmCore):
         self.pg.initialize_world()
         self.world = self.pg.world
         stage = stage_utils.get_current_stage(backend="usd")
-        add_ground(stage, self.verts, self.faces)
+        build_scene(stage, parts, not args.no_canopy)
 
         uav_xyz, ugv_xy, ugv_yaw = self._spawn_layout(1)
         ground = self._ground_z(ugv_xy[0])
-        self.backends, self.uavs = [], []
+        self.backends, self.uavs, self.cams = [], [], []
         for i in range(NUM_UAV):
             backend = VelocityBackend(self.cfg)
             backend.alt = float(uav_xyz[0, i, 2])
@@ -202,28 +370,42 @@ class PegasusSwarm(core.SwarmCore):
             config.backends = [backend]
             config.sensors = []
             config.graphical_sensors = []
-            pos = uav_xyz[0, i].tolist()
-            self.uavs.append(Multirotor(f"/World/uav_{i}", ROBOTS["Iris"], i, pos, [0.0, 0.0, 0.0, 1.0], config=config))
+            prefix = f"/World/uav_{i}"
+            self.uavs.append(Multirotor(prefix, ROBOTS["Iris"], i, uav_xyz[0, i].tolist(), [0.0, 0.0, 0.0, 1.0],
+                                        config=config))
             self.backends.append(backend)
+            if args.thermal == "camera" or args.video:
+                self.cams.append(ThermalCamera(stage, f"{prefix}/body", args.thermal_res))
 
-        jetbot = f"{asset_root.rstrip('/')}/Robots/NVIDIA/Jetbot/jetbot.usd"
-        paths = [f"/World/ugv_{i}" for i in range(NUM_UGV)]
-        for p in paths:
-            stage_utils.add_reference_to_stage(usd_path=jetbot, path=p)
+        carter = f"{asset_root.rstrip('/')}/Robots/NVIDIA/NovaCarter/nova_carter.usd"
+        roots = [f"/World/ugv_{i}" for i in range(NUM_UGV)]
+        for p in roots:
+            stage_utils.add_reference_to_stage(usd_path=carter, path=p)
+            sensors = stage.GetPrimAtPath(p).GetVariantSets().GetVariantSet("Sensors")
+            if "None" in sensors.GetVariantNames():
+                sensors.SetVariantSelection("None")
         ugv_pos = torch.cat([ugv_xy[0], ground.unsqueeze(-1) + 0.05], dim=-1)
-        XformPrim(paths, positions=ugv_pos.cpu().numpy(), orientations=yaw_quat_wxyz(ugv_yaw[0]).cpu().numpy(),
+        XformPrim(roots, positions=ugv_pos.cpu().numpy(), orientations=yaw_quat_wxyz(ugv_yaw[0]).cpu().numpy(),
                   reset_xform_op_properties=True)
-        self.ugvs = Articulation(paths)
+        self.ugvs = Articulation([f"{p}/chassis_link" for p in roots])
+        self.fire_overlay = None
         self.world.reset()
-        self.wheels = self.ugvs.get_dof_indices(["left_wheel_joint", "right_wheel_joint"])
+        self.wheels = self.ugvs.get_dof_indices(["joint_wheel_left", "joint_wheel_right"])
         self._read_ugvs()
         self._ugv_vel_w = torch.zeros(1, NUM_UGV, 3, device=self.device)
-        self._reset_mission(torch.zeros(1, dtype=torch.long, device=self.device), ugv_xy)
+        self._reset_mission(torch.zeros(1, dtype=torch.long, device=self.device), ugv_xy, uav_xyz[..., :2])
+        self.fire_overlay = FireOverlay(stage, self.fire, self.fire.elev[0])
+        idx = np.linspace(0, args.thermal_res - 1, THERMAL_SIDE).round().astype(int)
+        self.thermal_rows, self.thermal_cols = idx[::-1].copy(), idx
+        self.thermal_source = args.thermal
 
     def _ground_z(self, xy: torch.Tensor) -> torch.Tensor:
-        starts = torch.cat([xy, torch.full_like(xy[:, :1], 50.0)], dim=-1)
+        starts = torch.cat([xy, torch.full_like(xy[..., :1], 50.0)], dim=-1)
         hits = self.caster.cast(starts, torch.tensor([0.0, 0.0, -1.0], device=self.device), 100.0)
-        return torch.nan_to_num(hits[:, 2], posinf=0.0)
+        return torch.nan_to_num(hits[..., 2], posinf=0.0)
+
+    def _terrain_heights(self, env_ids, xy):
+        return self._ground_z(xy.reshape(-1, 2)).view(xy.shape[:-1])
 
     def _read_ugvs(self):
         pos, quat = self.ugvs.get_world_poses()
@@ -258,8 +440,27 @@ class PegasusSwarm(core.SwarmCore):
         return core.up_of(self._ugv_q)
 
     def _thermal_hits(self, i):
+        if self.thermal_source == "camera" and self.cams:
+            s = self.uavs[i].state
+            pts = self.cams[i].points(np.asarray(s.position), np.asarray(s.attitude), self.thermal_rows,
+                                      self.thermal_cols)
+            if pts is not None:
+                return torch.tensor(pts, dtype=torch.float32, device=self.device).unsqueeze(0)
         starts = self._uav_pos()[:, i, None, :] + self.thermal_starts
         return self.caster.cast(starts, self.thermal_dirs, self.cfg.thermal_range)
+
+    def thermal_image(self, i):
+        s = self.uavs[i].state
+        pts = self.cams[i].points(np.asarray(s.position), np.asarray(s.attitude))
+        if pts is None:
+            return np.zeros((args.thermal_res, args.thermal_res), np.float32)
+        xy = torch.tensor(pts[:, :2], dtype=torch.float32, device=self.device)
+        ok = torch.isfinite(xy).all(-1)
+        xy = torch.where(ok.unsqueeze(-1), xy, torch.full_like(xy, 1e6))
+        heat = self.fire.sample(xy.unsqueeze(0))[0]
+        z = torch.tensor(pts[:, 2], device=self.device)
+        ambient = torch.where(ok, 0.15 + 0.02 * torch.nan_to_num(z, posinf=0.0).clamp(-2, 8), torch.zeros_like(z))
+        return torch.maximum(heat, ambient).view(args.thermal_res, args.thermal_res).cpu().numpy()
 
     def _lidar_data(self, i, high):
         z = self.cfg.lidar_heights[int(high)]
@@ -267,6 +468,10 @@ class PegasusSwarm(core.SwarmCore):
         pos = self._ugv_p[:, i] + torch.tensor(rot.apply([0.0, 0.0, z]), dtype=torch.float32, device=self.device)
         starts = pos[:, None, :].expand(-1, len(self.lidar_dirs), -1)
         return self.caster.cast(starts, self.lidar_dirs, self.cfg.lidar_range), pos
+
+    def _after_mission_step(self):
+        if self.fire_overlay is not None:
+            self.fire_overlay.update()
 
     def step(self, actions):
         self._set_commands(actions)
@@ -285,6 +490,45 @@ class PegasusSwarm(core.SwarmCore):
         terminated, time_out = self._get_dones()
         rewards = self._get_rewards()
         return self._get_observations(), rewards, terminated, time_out
+
+
+class ChaseVideo:
+    def __init__(self, stage, path, res):
+        import imageio
+
+        UsdGeom.Camera.Define(stage, "/World/chase").CreateFocalLengthAttr(18.0)
+        self.cam = XformPrim("/World/chase", reset_xform_op_properties=True)
+        self.rp = rep.create.render_product("/World/chase", tuple(res))
+        self.rgb = rep.AnnotatorRegistry.get_annotator("rgb")
+        self.rgb.attach([self.rp])
+        self.writer = imageio.get_writer(path, fps=10, codec="libx264", quality=8, macro_block_size=8)
+        self.eye = None
+
+    def place(self, base):
+        target = torch.cat([base._uav_pos()[0, :, :2], base._ugv_p[0, :, :2]]).mean(0).cpu().numpy()
+        eye = np.array([target[0] - 12.0, target[1] - 12.0, 14.0])
+        self.eye = eye if self.eye is None else 0.9 * self.eye + 0.1 * eye
+        q = look_at_quat_wxyz(self.eye, [target[0], target[1], 0.0])
+        self.cam.set_world_poses(positions=self.eye[None], orientations=q[None])
+
+    def write(self, base):
+        rgb = self.rgb.get_data()
+        if rgb is None or np.size(rgb) == 0:
+            return
+        frame = np.asarray(rgb)[..., :3].astype(np.uint8)
+        h = frame.shape[0] // 3
+        for i in range(len(base.cams)):
+            th = base.thermal_image(i)
+            th = np.clip(th, 0.0, 1.0)
+            color = np.stack([np.clip(3 * th, 0, 1), np.clip(3 * th - 1, 0, 1), np.clip(3 * th - 2, 0, 1)], -1)
+            tile = (color * 255).astype(np.uint8)
+            idx = np.linspace(0, tile.shape[0] - 1, h).astype(int)
+            tile = tile[np.ix_(idx, idx)]
+            frame[i * h:(i + 1) * h, -h:] = tile
+        self.writer.append_data(frame)
+
+    def close(self):
+        self.writer.close()
 
 
 def policy_runner(checkpoint: str, device: str):
@@ -312,10 +556,11 @@ def policy_runner(checkpoint: str, device: str):
     return runner
 
 
-def frame(base, extra) -> dict:
-    f = base.map_frame(0, extra.get("planner"))
+def frame(base, planner) -> dict:
+    f = base.map_frame(0, planner)
     f["uav_quat"] = base._uav_quat()[0].cpu().numpy()
     f["ugv_quat"] = base._ugv_q[0].cpu().numpy()
+    f["uav_est"] = base._uav_est()[0].cpu().numpy()
     f["fire"] = base.fire.intensity[0].cpu().numpy().astype(np.float16)
     return f
 
@@ -331,9 +576,13 @@ def main():
         runner = policy_runner(args.checkpoint, base.device)
     elif args.method != "random":
         planner = classical.Planner(args.method, TILE, base.device, seed=args.seed)
+    video = None
+    if args.video:
+        video = ChaseVideo(stage_utils.get_current_stage(backend="usd"),
+                           os.path.join(args.out, f"pegasus_{args.method}.mp4"), args.video_res)
     obs = base._get_observations()
     frames, every = [], max(1, args.frame_every)
-    t0 = time.time()
+    t0, step = time.time(), 0
     for step in range(args.steps):
         if not app.is_running():
             break
@@ -347,15 +596,22 @@ def main():
                 actions = {a: out[-1][a].get("mean_actions", out[0][a]) for a in agents}
             else:
                 actions = {a: 2 * torch.rand(1, 2, device=base.device) - 1 for a in agents}
+        if video is not None:
+            video.place(base)
         obs, _, terminated, time_out = base.step(actions)
+        if video is not None:
+            video.write(base)
         if step % every == 0:
-            frames.append(frame(base, {"planner": planner}))
+            frames.append(frame(base, planner))
         if bool(terminated[agents[0]][0]) or bool(time_out[agents[0]][0]):
             break
     wall = time.time() - t0
+    if video is not None:
+        video.close()
     metrics = {k: float(torch.as_tensor(v).flatten()[0]) for k, v in base.metrics().items()}
     metrics.update(method=args.method, steps=step + 1, wall_s=wall, sim_s=float(base._now()[0]),
-                   realtime=float(base._now()[0]) / max(wall, 1e-6), seed=args.seed, backend="isaacsim6.2+pegasus")
+                   realtime=float(base._now()[0]) / max(wall, 1e-6), seed=args.seed, thermal=args.thermal,
+                   backend="isaacsim6.2+pegasus", uav="Iris", ugv="NovaCarter")
     with open(os.path.join(args.out, f"pegasus_{args.method}.json"), "w") as fh:
         json.dump(metrics, fh, indent=2)
     data = {k: np.stack([f[k] for f in frames]) for k in frames[0] if k != "t"}

@@ -7,8 +7,8 @@ import torch
 import torch.nn.functional as F
 
 GRID = 0.5
-ROBOT_R = 0.15
-INFLATE = 0.25
+ROBOT_R = 0.45
+INFLATE = 0.1
 K_TARGETS = 8
 MONITOR_AGE = 20.0
 EDGE = 2.0
@@ -16,6 +16,7 @@ MASS_PER_ROBOT = 1.5
 UNSEEN = 1.2
 SEEK_HOLD = 30
 FENCE = 1.5
+SPOT_WEIGHT = 2.0
 
 METHODS = {
     "apf": "Artificial potential field",
@@ -47,6 +48,7 @@ class Team:
     goal_ok: torch.Tensor | None = None
     uav_heat: torch.Tensor | None = None
     uav_age: torch.Tensor | None = None
+    risk: torch.Tensor | None = None
 
 
 @dataclass
@@ -187,7 +189,10 @@ def uav_goals(team: Team, previous: torch.Tensor | None = None, spacing: float =
               keep: float = 1.5) -> torch.Tensor:
     heat = team.uav_heat if team.uav_heat is not None else team.heat
     age = team.uav_age if team.uav_age is not None else torch.full_like(heat, MONITOR_AGE)
-    value = F.avg_pool2d(monitor_value(heat, age).unsqueeze(1), block, 1, block // 2,
+    value = monitor_value(heat, age)
+    if team.risk is not None:
+        value = value + SPOT_WEIGHT * team.risk * (age / MONITOR_AGE).clamp(0.0, 1.0)
+    value = F.avg_pool2d(value.unsqueeze(1), block, 1, block // 2,
                          count_include_pad=False).squeeze(1).flatten(1)
     pts = team.centers.view(-1, 2)
     half = team.tile / 2 - EDGE

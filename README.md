@@ -1,16 +1,16 @@
 # Narrow Corridor High Speed Robot: wildfire swarm in Isaac Lab
 
-Three thermal UAVs and six ground robots work as a team in a dense generated forest. Fire zones
+Three thermal UAVs and four Nova Carter ground robots work as a team in a dense generated forest. Fire zones
 ignite at random places around the forest. The UAVs search for hotspots and the ground robots drive
 to them, stop, and suppress the fire, while the team spreads out to reach every section of the forest
-and keeps the burned area small. All nine agents are
+and keeps the burned area small. All seven agents are
 trained together with multi-agent PPO (MAPPO, skrl) in Isaac Lab 2.3.2 (Isaac Sim 5.1.0), using
 thousands of parallel forests on one GPU.
 
 The robots are NVIDIA's own models, loaded the same way the ROB6323 Go2 project loads
 `UNITREE_GO2_CFG`. The UAV is the Crazyflie quadrotor (`CRAZYFLIE_CFG` from `isaaclab_assets`). The
-ground robots are Jetbots, NVIDIA's wheeled robot from the Isaac Sim asset library, driven by
-wheel-speed targets. The sensors are Warp ray-casters against the forest mesh.
+ground robots are Nova Carters, NVIDIA's 0.73 x 0.83 m differential-drive AMR from the Isaac Sim asset
+library, driven by wheel-speed targets (0.14 m wheels, 0.413 m track). The sensors are Warp ray-casters against the forest mesh.
 
 The cluster workflow also follows the Go2 project:
 - `install.sh`/`install.slurm` pull the container and download the robot models once.
@@ -63,17 +63,17 @@ wildfire_swarm/
 
 | | UAVs (`uav_0..2`) | Ground robots (`ugv_0..5`) |
 | --- | --- | --- |
-| Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude at 10, 11 or 12 m | Jetbot (`jetbot.usd`), two driven wheels and caster balls |
+| Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude at 10, 11 or 12 m | Nova Carter (`nova_carter.usd`), two driven wheels and two swivel casters |
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
 | Action (2) | horizontal velocity, up to 2 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
 | Sensor | downward thermal + depth camera, 17 x 17 rays over 12 x 12 m (trunks block the view and show up as obstacles), smoke | two 180-ray 2D LiDARs at 0.1 m and 0.3 m (pooled to 36 in the observation), 10 m range, smoke |
-| Observation | position, velocity, thermal image max-pooled to 5 x 5, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions, 8 x 8 map of how stale each area of its heat map is | estimated position (GPS + odometry + LiDAR map match), velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions, its drone-issued goal (offset, valid, age) |
+| Observation | position, velocity, thermal image max-pooled to 5 x 5, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions, 8 x 8 map of how stale each area of its heat map is | estimated position (IMU/wheel odometry + LiDAR map match, no GPS), velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions, its drone-issued goal (offset, valid, age) |
 
 - **Forest:** each environment sits on a 20 x 20 m tile built the way the LARIAD Offroad-Nav terrain
-  generator does it: Perlin fBm hills, birch, spruce and pine at 15-25 trees per 100 m² (about 60-100 trees per tile, trunks at
-  least 0.6 m apart so the Jetbots can still pass), and 1-3 rocks per 100 m². The middle 3 m is a flat
+  generator does it: Perlin fBm hills, birch, spruce and pine at 8-14 trees per 100 m² (about 30-55 trees per tile, trunks at
+  least 1.3 m apart so the Carters can still pass), and 1-3 rocks per 100 m². The middle 3 m is a flat
   clearing near the west edge of the tile (5 m left of centre), where the team starts. The hills use LARIAD's default noise (6 octaves,
-  persistence 0.3) and are 0.75-1.5 m high; slopes stay under about 20° so the Jetbots can drive. Trees are
+  persistence 0.3) and are 0.75-1.5 m high; slopes stay under about 20° so the Carters can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
   meshes. The video uses LARIAD's own assets: its textured ground, autumn-park sky, birch and Douglas fir
   trees (LARIAD's spruce file has no usable geometry, so spruce trunks get a Douglas fir), rock model,
@@ -81,7 +81,15 @@ wildfire_swarm/
   grass patches per 100 m²). Each model is loaded once without its collision settings and repeated.
 - **Fire:** a 1 m grid per environment. Three zones ignite at random cells at least 5 m from the
   start clearing and 2 m from the tile edge, so the team has to cross the forest to reach them. During the episode new zones ignite at random unburned cells (2 % chance per second, up to
-  6 zones, one per ground robot). Fire spreads to each neighbouring cell with 2.5 % chance per burning neighbour per second.
+  4 zones, one per ground robot). Spread follows the cellular-automaton model of Alexandridis et al.
+  (2008, Applied Mathematics and Computation 204): each of the 8 neighbours ignites with
+  p = p_h (1 + p_veg)(1 + p_den) p_w p_s, with p_h = 0.58, wind p_w = exp(0.045 V) exp(0.131 V (cos θ - 1)),
+  slope p_s = exp(0.078 θ_s) from the terrain under each cell, and patchy vegetation type and density
+  maps drawn per forest. One automaton step is 34 s of real time, so a calm, flat cell catches from one
+  burning neighbour with 2.5 % chance per second as before; wind (1-4 m/s) and uphill slopes speed it up.
+  Hot cells also throw embers downwind (spotting, as in Alexandridis et al. 2011): a new spot fire lands
+  an exponentially distributed distance downwind and becomes a new zone. The UAVs give cells downwind of
+  mapped fire extra search value, so they look where spot fires are likely. Suppression is unchanged.
 - **Fire service:** modelled on Fire as a Service (Wagner et al., IROS 2026; no code is published, so
   this is a small re-implementation). While a replay is recorded, `scripts/fire_service.py` runs as its
   own process and talks to the simulator over a local socket. The simulator sends it the fire grid and
@@ -101,21 +109,22 @@ wildfire_swarm/
 - **Consensus maps:** every robot keeps its own heat map, smoke map (each cell stamped with the time
   it was seen) and a 0.5 m obstacle map with two layers. The aerial layer comes from the UAVs' depth
   view: a ray that stops above 2.2 m hit a trunk, and that cell stays an obstacle. The UAVs fly above
-  the canopy with clean GPS, so this is the team's path map. The LiDAR layer holds the ground robots'
+  the canopy with GPS (0.5 m noise, 5 Hz fixes blended into a dead-reckoned estimate); the heat and
+  obstacle cells they write are placed with that estimate, so GPS error moves the map. This is the team's path map. The LiDAR layer holds the ground robots'
   recent hits; it fades by 10 % per step and a cell counts only after about 3 hits, so a hit placed a
   little wrong by a pose error never becomes a wall. A LiDAR hit counts only when both LiDARs see it
   at the same range (within 0.25 m): a trunk or rock is vertical, a hillside is not. Robots in radio
   range swap maps each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground 10 m, 5 % of messages
   lost): heat and smoke keep the newest reading, obstacle layers merge. News travels one hop per step, so a robot out of range
   plans on an old map. Each robot observes its own map, not the team's.
-- **Localization:** a ground robot does not know its true position. It integrates wheel odometry (5 %
-  noise), blends in a GPS fix once per second (1.5 m noise under the canopy) and then shifts its
+- **Localization:** a ground robot does not know its true position and has no GPS under the canopy. It
+  integrates IMU and wheel odometry (5 % noise) and then shifts its
   estimate by up to 0.5 m to where its LiDAR scan best lines up with the aerial obstacle map. The
   estimate is what it observes, writes its maps with and reports to the team; `loc_error` in the
   metrics is the mean distance between estimate and truth.
 - **Drone goals:** every step each UAV ranks the fires on its own map by size (the summed priority
   within 2 m of each peak), gives each fire ground robots in proportion to its size (about one per
-  1.5 units, at least one, never more than its share of the six) and leaves spare robots to explore.
+  1.5 units, at least one, never more than its share of the four) and leaves spare robots to explore.
   It uses the positions the robots report and posts the assignments, stamped with the time, on a goal board. The board travels over radio like
   the maps, the newest goal winning, so a goal reaches a ground robot only through a chain of links.
   A goal older than 10 s is dropped.
@@ -228,14 +237,19 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 
 The same mission also runs outside Isaac Lab on Isaac Sim 6.2 with Pegasus Simulator (ported to the 6.2
 core APIs, `containers/pegasus_port/`). The three UAVs are Pegasus Iris multirotors with rotor-level dynamics
-and a geometric velocity controller; the six UGVs are 6.2 Jetbots driven through wheel velocity targets.
+and a geometric velocity controller; the four UGVs are 6.2 Nova Carters driven through wheel velocity targets.
+Each Iris carries a down-looking RTX depth camera (62° field of view, 128 x 128). Its depth pixels are
+projected to the ground using the Iris pose, and the fire grid is sampled there to give a synthetic thermal
+image. The mission's 17 x 17 thermal readings come from that image (`--thermal rays` uses warp rays
+instead). The scene is lit and path-traced on the L40S: textured ground, trunks with crowns, and the fire
+drawn as an emissive, charring overlay. `--video` writes a chase-camera video with each Iris's thermal view inset.
 The mission logic (fire, sensing, shared maps, localization, rewards, metrics) is the shared
 `swarm_core.py`, so planners and a trained MAPPO checkpoint run unchanged. Thermal and LiDAR rays are cast
 with warp against the forest mesh using the same patterns as the Isaac Lab RayCasters.
 
 ```bash
 ./install.sh pegasus
-sbatch pegasus.slurm dijkstra
+sbatch pegasus.slurm dijkstra --video
 sbatch pegasus.slurm policy --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/best_agent.pt
 ```
 

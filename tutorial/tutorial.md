@@ -3,7 +3,7 @@
 As in the Go2 project, there are two jobs:
 
 - **Install** (`./install.sh`): a CPU-only job. It pulls the Isaac Lab 2.3.2 container and
-  downloads the Crazyflie and Jetbot robot models once.
+  downloads the Crazyflie and Nova Carter robot models once.
 - **Train** (`./train.sh`): three chained jobs. MAPPO training on one GPU, then the comparison with
   the classical planners plus a recording of the policy, then the path-traced video on an L40S. All
   results land in one folder, `logs/results/<date>/`.
@@ -37,7 +37,7 @@ tail -F logs/install_<id>.out
 `install.sh` creates `logs/` and submits `install.slurm` (job name `ncr_at6287`, e-mail to
 `at6287@nyu.edu`). On a CPU node, the job pulls `nvcr.io/nvidia/isaac-lab:2.3.2` into
 `/scratch/$USER/ncr_work/isaac-lab_2.3.2.sif`. It then downloads four small USD files from NVIDIA's
-asset server into `/scratch/$USER/ncr_work/assets`: the Jetbot, the Crazyflie, and one configuration
+asset server into `/scratch/$USER/ncr_work/assets`: the Nova Carter (with every file it references), the Crazyflie, and one configuration
 file each. It also checks out the asset folder of the LARIAD Offroad-Nav terrain generator (about
 0.9 GB: trees, bushes, grass, rock, ground textures and sky) into `/scratch/$USER/ncr_work/assets/lariad`,
 used only for the video. GPU jobs read the models from there, so they need no internet access. Anything already
@@ -55,7 +55,7 @@ This job:
 
 1. prints the GPU it got (`nvidia-smi`);
 2. installs the project package inside the container;
-3. builds 2048 dense forests, each with three Crazyflies and six Jetbots;
+3. builds 2048 dense forests, each with three Crazyflies and four Nova Carters;
 4. runs 600 steps (60 s of simulated time) with random actions.
 
 It runs headless without rendering, so any Torch GPU works.
@@ -180,7 +180,7 @@ This submits two jobs; the second starts only if the first succeeds:
    classical methods each UAV has a yellow line to the area it is heading for: a stale hotspot, forest
    nobody has seen, or a point up a smoke plume; the learned policy has no explicit UAV target, so its UAVs have none.
 2. **`render`** (L40S, Isaac Lab 3.0 / Isaac Sim 6.2): rebuilds that forest with the same Crazyflie and
-   Jetbot models, moves them through the recording, and renders a 1280 x 720 camera that looks down
+   Nova Carter models, moves them through the recording, and renders a 1280 x 720 camera that looks down
    on the canopy, with a close-up of the first drone in the top-right corner. It uses RTX path tracing
    (16 samples per render, 5 renders accumulated per frame, OptiX denoiser), so the image is not grainy.
    The scene is dressed with LARIAD's assets: textured ground, sky, its birch and Douglas fir models at
@@ -229,7 +229,7 @@ file and choose **Download…**.
 | Graphs or videos missing after a run | run the CPU job again: `./train.sh post logs/results/<date>` |
 | Evaluate failed or timed out but training finished | `./train.sh resume logs/results/<date>` runs the methods still missing, then render and the CPU job; add `norender` to skip the L40S render |
 | `Segmentation fault` within seconds of Isaac Sim starting (`appState = 'startup'`) | an occasional startup crash; every job now retries once when Isaac Sim dies in its first 3 min, and copies the crash trace to `logs/*.py.txt` |
-| `Robot models missing` | run `./install.sh` (it downloads the Jetbot and Crazyflie models) |
+| `Robot models missing` | run `./install.sh` (it downloads the Nova Carter and Crazyflie models) |
 | `needs an RT-core GPU` | `render` landed on an A100/H100; set `RENDER_OPTS` to an RT-core partition |
 | Rendered video turns grey part way through | Flow smoke building up over the scene; the render now scales smoke to 10 % (`--smoke 0.1` in `render_replay.py`, use `0` to turn it off) |
 | No `swarm.mp4` after `render` | the frames are in `logs/results/<date>/swarm_frames/`; run `./train.sh encode logs/results/<date>` |

@@ -69,13 +69,15 @@ def forest_trees(num_envs, seed, tile=CFG["TILE"]):
 
 
 class KinematicSwarm:
-    def __init__(self, trees, tile=CFG["TILE"], n_uav=3, n_ugv=6, dt=0.1, device="cpu"):
+    def __init__(self, trees, tile=CFG["TILE"], n_uav=CFG["NUM_UAV"], n_ugv=CFG["NUM_UGV"], dt=0.1, device="cpu"):
         self.trees, self.tile, self.dt, self.device = trees.to(device), tile, dt, device
         self.E, self.nu, self.ng = trees.shape[0], n_uav, n_ugv
         self.use_goals = True
         self.R = n_uav + n_ugv
         self.start = torch.tensor(mission_start(), device=device)
-        self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=CFG["fire_spread_prob"])
+        self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=CFG["fire_spread_prob"],
+                                      model=CFG["fire_model"], ca_period_s=CFG["fire_ca_period"],
+                                      spot_rate=CFG["fire_spot_rate"], spot_dist=CFG["fire_spot_dist"])
         keys = ("num_ignitions", "ignition_min_radius", "new_zone_prob", "max_zones", "reach_radius",
                 "priority_radius", "suppress_radius", "suppress_rate", "dwell_speed", "comm_loss", "smoke_tau",
                 "uav_max_speed", "goal_ttl", "ignition_edge", "thermal_ground_z")
@@ -165,7 +167,8 @@ class KinematicSwarm:
         ok = rng < self.c["lidar_range"] - 0.05
         if self.t > 0:
             self.loc.predict(self.ugv_vel, self.dt)
-            self.loc.gps(self.ugv_xy, self.dt)
+            if CFG["ugv_gps"]:
+                self.loc.gps(self.ugv_xy, self.dt)
             self.loc.match(m.aerial[:, self.nu:], rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, tile)
         est = self.loc.xy
         self.loc_err += self.loc.error(self.ugv_xy) * self.dt
@@ -222,7 +225,7 @@ class KinematicSwarm:
         self._add_zones(ids, self.fire.ignite(ids, 1, c["ignition_min_radius"], start, score[ids],
                                               edge=c["ignition_edge"]))
         self.zones[ids] += 1
-        self.fire.step(dt)
+        self.fire.step(dt, self.wind)
         dwell = self.ugv_vel.norm(dim=-1) < c["dwell_speed"]
         self.fire.suppress(self.ugv_xy, dwell, c["suppress_radius"], c["suppress_rate"] * dt)
         self._sense()

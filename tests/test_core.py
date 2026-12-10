@@ -77,7 +77,7 @@ class FlatHost(core.SwarmCore):
         uav, ugv_xy, yaw = self._spawn_layout(self.num_envs)
         self.uav[:] = uav
         self.ugv[..., :2], self.yaw[:] = ugv_xy, yaw
-        self._reset_mission(ids, ugv_xy)
+        self._reset_mission(ids, ugv_xy, uav[..., :2])
 
     def step(self, actions):
         self._set_commands(actions)

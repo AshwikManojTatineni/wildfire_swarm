@@ -19,7 +19,7 @@ WORK="/scratch/$USER/ncr_work"
 SIF_IMAGE="$WORK/isaac_pegasus62.sif"
 ASSET_DIR="$WORK/assets62"
 [ -f "$SIF_IMAGE" ] || { echo "Missing $SIF_IMAGE; run ./install.sh pegasus first." >&2; exit 1; }
-[ -s "$ASSET_DIR/Isaac/Robots/NVIDIA/Jetbot/jetbot.usd" ] || { echo "Jetbot missing; run ./install.sh pegasus." >&2; exit 1; }
+[ -s "$ASSET_DIR/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd" ] || { echo "Nova Carter missing; run ./install.sh pegasus." >&2; exit 1; }
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 RESULTS="${RESULTS:-logs/results/pegasus_${SLURM_JOB_ID}}"

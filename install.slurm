@@ -38,13 +38,14 @@ done
 ASSETS="$WORK/assets/Isaac"
 BASE="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac"
 for f in \
-  Robots/NVIDIA/Jetbot/jetbot.usd \
-  Robots/NVIDIA/Jetbot/configuration/jetbot_robot_schema.usd \
   Robots/Bitcraze/Crazyflie/cf2x.usd \
   Robots/Bitcraze/Crazyflie/configuration/cf2x_robot_schema.usd; do
   [ -s "$ASSETS/$f" ] || curl -fsSL --create-dirs -o "$ASSETS/$f" "$BASE/$f"
 done
-find "$ASSETS" -name "*.usd" -exec ls -lh {} +
+USDENV="$WORK/usdenv"
+[ -x "$USDENV/bin/python" ] || { python3 -m venv "$USDENV" && "$USDENV/bin/pip" install -q "usd-core>=24,<27"; }
+"$USDENV/bin/python" scripts/fetch_usd.py "$BASE" Robots/NVIDIA/NovaCarter/nova_carter.usd "$ASSETS"
+ls -lh "$ASSETS/Robots/NVIDIA/NovaCarter/nova_carter.usd" "$ASSETS/Robots/Bitcraze/Crazyflie/cf2x.usd"
 
 LARIAD="$WORK/assets/lariad"
 LARIAD_COMMIT=69640cf19eec1d90214ed4a3615788dd5dc1e3c4
@@ -70,8 +71,6 @@ if [ "${1:-}" = "pegasus" ]; then
   ls -lh "$PEG_SIF"
   ASSETS62="$WORK/assets62/Isaac"
   BASE62="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2/Isaac"
-  for f in Robots/NVIDIA/Jetbot/jetbot.usd Robots/NVIDIA/Jetbot/configuration/jetbot_robot_schema.usd; do
-    [ -s "$ASSETS62/$f" ] || curl -fsSL --create-dirs -o "$ASSETS62/$f" "$BASE62/$f"
-  done
-  find "$ASSETS62" -name "*.usd" -exec ls -lh {} +
+  "$USDENV/bin/python" scripts/fetch_usd.py "$BASE62" Robots/NVIDIA/NovaCarter/nova_carter.usd "$ASSETS62"
+  ls -lh "$ASSETS62/Robots/NVIDIA/NovaCarter/nova_carter.usd"
 fi

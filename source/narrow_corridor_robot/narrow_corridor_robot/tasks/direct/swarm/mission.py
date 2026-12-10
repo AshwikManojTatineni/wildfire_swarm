@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
 
 
 def lidar_ranges(hits_w: torch.Tensor, pos_w: torch.Tensor, max_dist: float) -> torch.Tensor:
@@ -160,3 +161,21 @@ def lidar_2d(xy: torch.Tensor, yaw: torch.Tensor, trees: torch.Tensor, rays: int
         t = proj - (r2 - perp2).clamp(min=0).sqrt()
         best = torch.minimum(best, torch.where(hit & (t > 0), t, torch.full_like(t, max_dist)).min(-1).values)
     return best
+
+
+def spot_risk(heat: torch.Tensor, wind: torch.Tensor, size: float, spot_dist: float, thr: float = 0.1,
+              reaches: tuple = (1.0, 2.0, 3.0)) -> torch.Tensor:
+    E, n = heat.shape[0], heat.shape[-1]
+    hot = (heat > thr).float().unsqueeze(1)
+    speed = wind.norm(dim=-1, keepdim=True)
+    wdir = wind / speed.clamp(min=1e-6)
+    lin = torch.linspace(-1.0, 1.0, n, device=heat.device)
+    gx, gy = torch.meshgrid(lin, lin, indexing="ij")
+    base = torch.stack([gy, gx], dim=-1).unsqueeze(0).expand(E, -1, -1, -1)
+    risk = torch.zeros_like(heat)
+    for k in reaches:
+        back = (k * spot_dist * (1.0 + speed)) * wdir * (2.0 / size)
+        grid = base - torch.stack([back[:, 1], back[:, 0]], dim=-1).view(E, 1, 1, 2)
+        src = F.grid_sample(hot, grid, mode="bilinear", padding_mode="zeros", align_corners=True).squeeze(1)
+        risk = torch.maximum(risk, src / k)
+    return torch.where(heat > thr, torch.zeros_like(risk), risk)
