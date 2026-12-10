@@ -584,6 +584,9 @@ def frame(base, planner) -> dict:
     f["ugv_quat"] = base._ugv_q[0].cpu().numpy()
     f["uav_est"] = base._uav_est()[0].cpu().numpy()
     f["fire"] = base.fire.intensity[0].cpu().numpy().astype(np.float16)
+    f["ugv_cmd"] = base.ugv_cmd[0].cpu().numpy()
+    f["ugv_lidar"] = base._lidar()[0].cpu().numpy()
+    f["ugv_world"] = base._ugv_p[0].cpu().numpy()
     return f
 
 
