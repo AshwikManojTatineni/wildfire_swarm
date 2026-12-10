@@ -635,7 +635,7 @@ class ChaseVideo:
             y = h - 22 * (len(rows) - k) - 8
             draw.ellipse((20, y, 30, y + 10), fill=(*color, 255))
             draw.text((38, y - 1), text, fill=(255, 255, 255, 255))
-        return np.asarray(img)
+        return np.array(img)
 
     def write(self, base):
         rgb = self.rgb.get_data()
