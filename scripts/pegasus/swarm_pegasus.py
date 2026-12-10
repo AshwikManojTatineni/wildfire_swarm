@@ -35,7 +35,14 @@ app = SimulationApp({"headless": not args.gui, "renderer": "RaytracedLighting",
 
 import numpy as np
 import torch
-import warp as wp
+
+try:
+    import warp as wp
+except ImportError:
+    import isaacsim.core.experimental.utils.app as app_utils
+
+    app_utils.enable_extension("omni.warp.core")
+    import warp as wp
 from pxr import Gf, PhysxSchema, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade, Vt
 from scipy.spatial.transform import Rotation
 

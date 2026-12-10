@@ -31,8 +31,8 @@ From: {{ BASE_SIF }}
     $PY /opt/pegasus_port/apply.py "$EXT"
 
     $PY -m pip install --no-cache-dir "pymavlink>=2.4,<2.6" "toml>=0.10,<0.11" "pyyaml>=6,<7" \
-        "imageio>=2.34,<3" "imageio-ffmpeg>=0.5,<0.7" "skrl==1.4.3" "gymnasium>=1,<2"
-    $PY -c "import trimesh, warp, skrl, gymnasium; print('trimesh', trimesh.__version__, 'skrl', skrl.__version__)"
+        "imageio>=2.34,<3" "imageio-ffmpeg>=0.5,<0.7" "skrl==1.4.3" "gymnasium>=1,<2" "trimesh>=4,<5"
+    $PY -c "import trimesh, skrl, gymnasium; print('trimesh', trimesh.__version__, 'skrl', skrl.__version__)"
     $PY -c "import numpy, scipy; print('numpy', numpy.__version__, 'scipy', scipy.__version__)"
     $PY -m pip freeze > /opt/isaac_pip_freeze.txt
     echo "{{ PEGASUS_COMMIT }}" > /opt/pegasus_commit
