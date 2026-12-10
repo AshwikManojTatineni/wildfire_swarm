@@ -18,7 +18,9 @@ METHOD="${1:-dijkstra}"
 WORK="/scratch/$USER/ncr_work"
 SIF_IMAGE="$WORK/isaac_pegasus62.sif"
 ASSET_DIR="$WORK/assets62"
+LARIAD_DIR="$WORK/assets/lariad/terrain.generator/data"
 [ -f "$SIF_IMAGE" ] || { echo "Missing $SIF_IMAGE; run ./install.sh pegasus first." >&2; exit 1; }
+[ -d "$LARIAD_DIR" ] || { echo "LARIAD forest models missing at $LARIAD_DIR; run ./install.sh." >&2; exit 1; }
 [ -s "$ASSET_DIR/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd" ] || { echo "Nova Carter missing; run ./install.sh pegasus." >&2; exit 1; }
 
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
@@ -38,6 +40,7 @@ apptainer exec --nv --containall --cleanenv --writable-tmpfs --home "$CACHE/home
   --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N --env PYTHONUNBUFFERED=1 \
   --env WARP_CACHE_PATH=/isaac-sim/.cache/warp \
   --env NCR_ASSET_ROOT=/workspace/assets/Isaac \
+  --env NCR_LARIAD_ROOT=/workspace/lariad \
   --env PYTHONPATH=/opt/PegasusSimulator/extensions/pegasus.simulator \
   -B "$CACHE/main:/isaac-sim/.cache:rw" \
   -B "$CACHE/computecache:/isaac-sim/.nv/ComputeCache:rw" \
@@ -52,6 +55,7 @@ apptainer exec --nv --containall --cleanenv --writable-tmpfs --home "$CACHE/home
   -B "$CACHE/vartmp:/var/tmp:rw" \
   -B "$PROJECT_DIR:/workspace/run:rw" \
   -B "$ASSET_DIR:/workspace/assets:ro" \
+  -B "$LARIAD_DIR:/workspace/lariad:ro" \
   "$SIF_IMAGE" bash -c "cd /workspace/run && /isaac-sim/python.sh scripts/pegasus/swarm_pegasus.py \
     --method '$METHOD' --out '$RESULTS' $*"
 

@@ -238,11 +238,17 @@ The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 The same mission also runs outside Isaac Lab on Isaac Sim 6.2 with Pegasus Simulator (ported to the 6.2
 core APIs, `containers/pegasus_port/`). The three UAVs are Pegasus Iris multirotors with rotor-level dynamics
 and a geometric velocity controller; the four UGVs are 6.2 Nova Carters driven through wheel velocity targets.
-Each Iris carries a down-looking RTX depth camera (62° field of view, 128 x 128). Its depth pixels are
-projected to the ground using the Iris pose, and the fire grid is sampled there to give a synthetic thermal
-image. The mission's 17 x 17 thermal readings come from that image (`--thermal rays` uses warp rays
-instead). The scene is lit and path-traced on the L40S: textured ground, trunks with crowns, and the fire
-drawn as an emissive, charring overlay. `--video` writes a chase-camera video with each Iris's thermal view inset.
+The forest is built like the Isaac Lab render: LARIAD birch, spruce and fir models on each trunk of the
+forest tile, rocks, bushes, blueberry and grass, textured ground and an HDR sky, mirrored 12 m past each
+edge. Crowns are widened (`--canopy_spread`, default 1.6) so the canopy closes over the Carters; from above
+only the fire's glow and lights show through. The trunk, rock and terrain meshes are the physics colliders
+and the LiDAR/thermal ray targets, as in training. Each Iris's thermal readings come from rays that pass
+the foliage, like the Isaac Lab sensor (`--thermal camera` uses an RTX depth camera instead, which the
+canopy blocks). The drones post a waypoint for each Carter on the shared goal board, which reaches the
+Carters over the radio links (range and loss as in training); each Carter localizes with IMU odometry and
+LiDAR scan matching. `--video` writes a chase-camera video with markers for every Iris and Carter, the
+radio links, the waypoints and each Carter's IMU+LiDAR estimate, an aerial view from Iris 0 and the
+three thermal views.
 The mission logic (fire, sensing, shared maps, localization, rewards, metrics) is the shared
 `swarm_core.py`, so planners and a trained MAPPO checkpoint run unchanged. Thermal and LiDAR rays are cast
 with warp against the forest mesh using the same patterns as the Isaac Lab RayCasters.
