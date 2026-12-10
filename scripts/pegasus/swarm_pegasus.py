@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import time
+import traceback
 import types
 from pathlib import Path
 
@@ -73,13 +74,13 @@ wp.init()
 
 @wp.kernel
 def _raycast(mesh: wp.uint64, starts: wp.array(dtype=wp.vec3), dirs: wp.array(dtype=wp.vec3), max_t: float,
-             hits: wp.array(dtype=wp.vec3)):
+             miss: float, hits: wp.array(dtype=wp.vec3)):
     i = wp.tid()
     q = wp.mesh_query_ray(mesh, starts[i], dirs[i], max_t)
     if q.result:
         hits[i] = starts[i] + q.t * dirs[i]
     else:
-        hits[i] = wp.vec3(wp.inf, wp.inf, wp.inf)
+        hits[i] = wp.vec3(miss, miss, miss)
 
 
 class RayCaster:
@@ -93,7 +94,7 @@ class RayCaster:
         s = wp.from_torch(starts.reshape(-1, 3).contiguous().float(), dtype=wp.vec3)
         d = wp.from_torch(dirs.expand_as(starts).reshape(-1, 3).contiguous().float(), dtype=wp.vec3)
         out = wp.empty(s.shape[0], dtype=wp.vec3, device=self.device)
-        wp.launch(_raycast, dim=s.shape[0], inputs=[self.mesh.id, s, d, float(max_t), out], device=self.device)
+        wp.launch(_raycast, dim=s.shape[0], inputs=[self.mesh.id, s, d, float(max_t), float("inf"), out], device=self.device)
         return wp.to_torch(out).view(shape)
 
 
@@ -633,5 +634,12 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    finally:
-        app.close()
+    except BaseException:
+        os.makedirs(args.out, exist_ok=True)
+        with open(os.path.join(args.out, "error.txt"), "w") as fh:
+            traceback.print_exc(file=fh)
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
+    app.close()

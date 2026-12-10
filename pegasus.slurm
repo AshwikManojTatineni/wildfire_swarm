@@ -26,7 +26,7 @@ RESULTS="${RESULTS:-logs/results/pegasus_${SLURM_JOB_ID}}"
 mkdir -p "$PROJECT_DIR/$RESULTS"
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
 CACHE="$NODE_TMP/isaac62-$SLURM_JOB_ID"
-for d in main computecache logs config data pkg hub kit/cache kit/data tmp; do mkdir -p "$CACHE/$d"; done
+for d in main computecache logs config data pkg hub kit/cache kit/data tmp vartmp home; do mkdir -p "$CACHE/$d"; done
 trap 'rm -rf "$CACHE"' EXIT
 
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
@@ -34,8 +34,9 @@ apptainer inspect "$SIF_IMAGE" | grep -E "pegasus|base" || true
 git -C "$PROJECT_DIR" rev-parse HEAD > "$PROJECT_DIR/$RESULTS/commit.txt" 2>/dev/null || true
 echo "$0 $METHOD $*" > "$PROJECT_DIR/$RESULTS/command.txt"
 
-apptainer exec --nv --containall --cleanenv --no-home --writable-tmpfs \
-  --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N --env PYTHONUNBUFFERED=1 --env HOME=/isaac-sim \
+apptainer exec --nv --containall --cleanenv --writable-tmpfs --home "$CACHE/home:/home/$USER" \
+  --env ACCEPT_EULA=Y --env PRIVACY_CONSENT=N --env PYTHONUNBUFFERED=1 \
+  --env WARP_CACHE_PATH=/isaac-sim/.cache/warp \
   --env NCR_ASSET_ROOT=/workspace/assets/Isaac \
   --env PYTHONPATH=/opt/PegasusSimulator/extensions/pegasus.simulator \
   -B "$CACHE/main:/isaac-sim/.cache:rw" \
@@ -48,10 +49,16 @@ apptainer exec --nv --containall --cleanenv --no-home --writable-tmpfs \
   -B "$CACHE/kit/cache:/isaac-sim/kit/cache:rw" \
   -B "$CACHE/kit/data:/isaac-sim/kit/data:rw" \
   -B "$CACHE/tmp:/tmp:rw" \
+  -B "$CACHE/vartmp:/var/tmp:rw" \
   -B "$PROJECT_DIR:/workspace/run:rw" \
   -B "$ASSET_DIR:/workspace/assets:ro" \
   "$SIF_IMAGE" bash -c "cd /workspace/run && /isaac-sim/python.sh scripts/pegasus/swarm_pegasus.py \
     --method '$METHOD' --out '$RESULTS' $*"
 
 cp "$CACHE"/kit/data/Kit/*/*/*.py.txt "$PROJECT_DIR/logs/" 2>/dev/null || true
+if [ ! -f "$PROJECT_DIR/$RESULTS/pegasus_$METHOD.json" ]; then
+  echo "No metrics written; see $RESULTS/error.txt and this job's .err" >&2
+  cat "$PROJECT_DIR/$RESULTS/error.txt" >&2 2>/dev/null || true
+  exit 1
+fi
 echo "Saved to $PROJECT_DIR/$RESULTS"
