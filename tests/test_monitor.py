@@ -29,7 +29,7 @@ def test_drones_split_up_and_revisit_the_stalest_fire():
     age[0, 14:19, 14:19] = 30.0
     t = team(heat, age, torch.tensor([[[0.0, 0.0], [0.5, 0.0]]]))
     goals = classical.uav_goals(t)
-    assert (goals[0, 0] - torch.tensor([6.5, 6.5])).norm() < 2.5
+    assert (goals[0] - torch.tensor([6.5, 6.5])).norm(dim=-1).min() < 2.5
     assert (goals[0, 0] - goals[0, 1]).norm() >= 6.0
 
 
@@ -51,6 +51,22 @@ def test_lone_small_fire_does_not_pull_every_robot():
     g = fire.FireGrid(1, 20.0, 1.0, "cpu")
     _, ok = classical.dispatch(p, g.centers, torch.zeros(1, 6, 2))
     assert ok.sum() == 1
+
+
+def test_nearest_drone_takes_the_fire_and_amr_keeps_a_live_goal():
+    heat = torch.zeros(1, 20, 20)
+    heat[0, 15, 4] = 0.9
+    age = torch.full_like(heat, 1.0)
+    t = team(heat, age, torch.tensor([[[-8.0, -8.0], [5.0, -5.0]]]))
+    goals = classical.uav_goals(t)
+    assert (goals[0, 1] - torch.tensor([5.5, -5.5])).norm() < 2.5
+    p = torch.zeros(1, 20, 20)
+    p[0, 2:6, 2:6] = 1.0
+    p[0, 14:17, 14:17] = 1.0
+    g = fire.FireGrid(1, 20.0, 1.0, "cpu")
+    prev = torch.tensor([[[5.5, 5.5]]])
+    goal, ok = classical.dispatch(p, g.centers, torch.tensor([[[-6.0, -6.0]]]), prev)
+    assert ok.all() and (goal[0, 0] - prev[0, 0]).norm() < 1e-6
 
 
 def test_targets_stay_off_the_tile_edge():

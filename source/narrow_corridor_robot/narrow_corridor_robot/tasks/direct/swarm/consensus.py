@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 
 class ConsensusMaps:
     def __init__(self, num_envs: int, robots: int, n: int, size: float, occ_cell: float, device, goals: int = 0,
-                 occ_min: int = 1, decay: float = 1.0):
+                 occ_min: int = 1, decay: float = 1.0, aerial_min: int = 1):
         self.E, self.R, self.n, self.size = num_envs, robots, n, size
         self.cell = size / n
         self.m = int(round(size / occ_cell))
@@ -17,7 +18,8 @@ class ConsensusMaps:
         self.smoke_t = torch.full(shape, -1.0, device=device)
         self.occ_min, self.occ_decay = occ_min, decay
         self.hits = torch.zeros(num_envs, robots, self.m, self.m, device=device)
-        self.aerial = torch.zeros(num_envs, robots, self.m, self.m, dtype=torch.bool, device=device)
+        self.aerial_n = torch.zeros(num_envs, robots, self.m, self.m, device=device)
+        self.aerial_min = aerial_min
         self.links = torch.zeros(num_envs, robots, robots, dtype=torch.bool, device=device)
         self.rows = torch.arange(num_envs, device=device)
         self.goal = torch.zeros(num_envs, robots, goals, 2, device=device)
@@ -29,7 +31,7 @@ class ConsensusMaps:
         self.smoke[env_ids] = 0.0
         self.smoke_t[env_ids] = -1.0
         self.hits[env_ids] = 0.0
-        self.aerial[env_ids] = False
+        self.aerial_n[env_ids] = 0.0
         self.links[env_ids] = False
         self.goal[env_ids] = 0.0
         self.goal_t[env_ids] = -1.0
@@ -64,7 +66,10 @@ class ConsensusMaps:
         idx = idx.clamp(0, self.m - 1)
         e = self.rows[:, None].expand(-1, xy.shape[1])[valid]
         if persistent:
-            self.aerial[e, robot, idx[..., 0][valid], idx[..., 1][valid]] = True
+            r = torch.full_like(e, robot)
+            self.aerial_n.index_put_((e, r, idx[..., 0][valid], idx[..., 1][valid]),
+                                     torch.ones_like(e, dtype=self.aerial_n.dtype), accumulate=True)
+            self.aerial_n.clamp_(max=1e3)
             return
         r = torch.full_like(e, robot)
         self.hits.index_put_((e, r, idx[..., 0][valid], idx[..., 1][valid]), torch.ones_like(e, dtype=self.hits.dtype),
@@ -102,10 +107,16 @@ class ConsensusMaps:
         for j in range(self.R):
             hits = torch.where(adj[:, :, j, None, None], torch.maximum(hits, self.hits[:, j:j + 1]), hits)
         self.hits = hits
-        aerial = self.aerial.clone()
+        aerial = self.aerial_n.clone()
         for j in range(self.R):
-            aerial |= adj[:, :, j, None, None] & self.aerial[:, j:j + 1]
-        self.aerial = aerial
+            aerial = torch.where(adj[:, :, j, None, None], torch.maximum(aerial, self.aerial_n[:, j:j + 1]), aerial)
+        self.aerial_n = aerial
+
+    @property
+    def aerial(self) -> torch.Tensor:
+        n = self.aerial_n
+        peak = F.max_pool2d(n.flatten(0, 1).unsqueeze(1), 3, 1, 1).view_as(n)
+        return (n >= self.aerial_min) & (n >= peak)
 
     @property
     def occ(self) -> torch.Tensor:

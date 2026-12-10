@@ -85,7 +85,8 @@ class KinematicSwarm:
         self.c.update(sections=CFG["SECTIONS"], footprint=6.0, lidar_rays=CFG["LIDAR_SCAN"], lidar_range=10.0,
                       wind=CFG["wind_speed_range"], uav_alt=10.0)
         self.maps = consensus.ConsensusMaps(self.E, self.R, self.fire.n, tile, classical.GRID, device,
-                                            goals=n_ugv, occ_min=CFG["occ_min_hits"], decay=CFG["occ_decay"])
+                                            goals=n_ugv, occ_min=CFG["occ_min_hits"], decay=CFG["occ_decay"],
+                                            aerial_min=CFG["aerial_min_hits"])
         air = torch.arange(self.R, device=device) < n_uav
         self.ranges = torch.where(air[:, None] & air[None], CFG["comm_range_air"],
                                   torch.where(air[:, None] | air[None], CFG["comm_range_air_ground"],
@@ -158,7 +159,8 @@ class KinematicSwarm:
             flat, valid = mission.cells_around(self.uav_xy[:, i], self.square, n, 1.0, tile)
             m.write("heat", i, flat, heat.gather(1, flat), valid, now)
             seen = ((self.tree_xy - self.uav_xy[:, i, None]).abs() <= self.c["footprint"]).all(-1) & self.tree_ok
-            m.mark_occupied(i, self.tree_xy, seen, persistent=True)
+            err = torch.randn(self.E, 1, 2, device=self.device) * 0.6 * CFG["uav_gps_sigma"]
+            m.mark_occupied(i, self.tree_xy + err, seen, persistent=True)
         rng = mission.lidar_2d(self.ugv_xy, self.ugv_yaw, self.trees, self.c["lidar_rays"], self.c["lidar_range"])
         ang = self.ugv_yaw[..., None] + torch.linspace(-np.pi, np.pi, self.c["lidar_rays"] + 1,
                                                        device=self.device)[:-1]

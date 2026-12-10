@@ -17,6 +17,9 @@ UNSEEN = 1.2
 SEEK_HOLD = 30
 FENCE = 1.5
 SPOT_WEIGHT = 2.0
+FIRE_FLOOR = 0.5
+KEEP_RADIUS = 3.0
+KEEP_GAIN = 2.5
 
 METHODS = {
     "apf": "Artificial potential field",
@@ -115,8 +118,8 @@ def allocate(xy: torch.Tensor, tgt: torch.Tensor, weight: torch.Tensor, valid: t
     d = (xy[:, :, None] - tgt[:, None]).norm(dim=-1)
     base = weight[:, None] / (d + 2.0)
     if previous is not None:
-        keep = (previous[:, :, None] - tgt[:, None]).norm(dim=-1) < 2.0
-        base = torch.where(keep, 1.5 * base, base)
+        keep = (previous[:, :, None] - tgt[:, None]).norm(dim=-1) < KEEP_RADIUS
+        base = torch.where(keep, KEEP_GAIN * base, base)
     w = torch.where(valid, weight, torch.zeros_like(weight))
     share = (n * w / w.sum(dim=1, keepdim=True).clamp(min=1e-6)).floor()
     cap = torch.minimum(share, (w / MASS_PER_ROBOT).ceil()).clamp(min=1.0)
@@ -155,7 +158,13 @@ def dispatch(priority: torch.Tensor, centers: torch.Tensor, ugv_xy: torch.Tensor
     tgt, w, valid = fire_targets(priority, centers)
     assign = allocate(ugv_xy, tgt, w, valid, previous)
     goal = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
-    return goal, assign >= 0
+    ok = assign >= 0
+    if previous is not None:
+        cell = (previous.unsqueeze(2) - centers.view(1, 1, -1, 2)).norm(dim=-1).argmin(dim=-1)
+        live = fire_mass(priority).flatten(1).gather(1, cell) > 0.5
+        goal = torch.where(live.unsqueeze(-1), previous, goal)
+        ok = ok | live
+    return goal, ok
 
 
 def ugv_goals(team: Team, previous: torch.Tensor | None = None):
@@ -175,7 +184,7 @@ def monitor_value(heat: torch.Tensor, age: torch.Tensor, unknown: float = 0.2) -
     stale = (age / MONITOR_AGE).clamp(0.0, 1.0)
     fire = torch.where(heat > 0.1, heat, torch.zeros_like(heat))
     unseen = (age > 10 * MONITOR_AGE).float() * UNSEEN
-    return stale * (unknown + 4.0 * fire) + unseen
+    return stale * unknown + 4.0 * fire * stale.clamp(min=FIRE_FLOOR) + unseen
 
 
 def geofence(xy: torch.Tensor, v: torch.Tensor, half: float, margin: float = FENCE) -> torch.Tensor:
@@ -186,7 +195,7 @@ def geofence(xy: torch.Tensor, v: torch.Tensor, half: float, margin: float = FEN
 
 
 def uav_goals(team: Team, previous: torch.Tensor | None = None, spacing: float = 6.0, block: int = 5,
-              keep: float = 1.5) -> torch.Tensor:
+              keep: float = 3.0) -> torch.Tensor:
     heat = team.uav_heat if team.uav_heat is not None else team.heat
     age = team.uav_age if team.uav_age is not None else torch.full_like(heat, MONITOR_AGE)
     value = monitor_value(heat, age)
@@ -199,15 +208,22 @@ def uav_goals(team: Team, previous: torch.Tensor | None = None, spacing: float =
     inside = (pts.abs() <= half).all(-1)
     value = torch.where(inside, value, torch.zeros_like(value))
     goals = torch.zeros_like(team.uav_xy)
-    for i in range(team.uav_xy.shape[1]):
-        d = (team.uav_xy[:, i, None] - pts[None]).norm(dim=-1)
-        score = value / (d + 4.0)
-        if previous is not None:
-            here = (team.uav_xy[:, i] - previous[:, i]).norm(dim=-1, keepdim=True) > 1.5
-            near = (pts[None] - previous[:, i, None]).norm(dim=-1) < spacing / 2
-            score = torch.where(near & here, keep * score, score)
-        j = score.argmax(dim=1)
-        goals[:, i] = pts[j]
+    e, u, p = team.uav_xy.shape[0], team.uav_xy.shape[1], pts.shape[0]
+    d = (team.uav_xy[:, :, None] - pts[None, None]).norm(dim=-1)
+    bonus = torch.ones_like(d)
+    if previous is not None:
+        here = (team.uav_xy - previous).norm(dim=-1, keepdim=True) > 1.5
+        near = (pts[None, None] - previous[:, :, None]).norm(dim=-1) < spacing / 2
+        bonus = torch.where(near & here, torch.full_like(d, keep), bonus)
+    free = torch.ones(e, u, dtype=torch.bool, device=d.device)
+    rows = torch.arange(e, device=d.device)
+    for _ in range(u):
+        score = value[:, None] / (d + 4.0) * bonus
+        score = torch.where(free.unsqueeze(-1), score, torch.full_like(score, -1.0))
+        flat = score.flatten(1).argmax(dim=1)
+        i, j = flat // p, flat % p
+        goals[rows, i] = pts[j]
+        free[rows, i] = False
         near = (pts[None] - pts[j][:, None]).norm(dim=-1) < spacing
         value = torch.where(near, torch.zeros_like(value), value)
     return goals
@@ -398,7 +414,8 @@ class Planner:
                 xy = self.grid_xy[nb[..., 0].clamp(0, self.m - 1), nb[..., 1].clamp(0, self.m - 1)]
                 best_xy = torch.where(better.unsqueeze(-1), xy, best_xy)
         near = (self.goals - team.ugv_xy).norm(dim=-1, keepdim=True) < 1.0
-        aim = torch.where(near, self.goals, best_xy)
+        lost = (grid_lookup(own, idx) >= 1e5).unsqueeze(-1)
+        aim = torch.where(near | lost, self.goals, best_xy)
         return self._attract(team.ugv_xy, aim)
 
     def _harmonic_v(self, team: Team) -> torch.Tensor:

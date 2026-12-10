@@ -58,7 +58,7 @@ class SwarmCore:
         self.priority = torch.zeros_like(self.fire.intensity)
         n = self.fire.n
         self.maps = ConsensusMaps(E, ROBOTS, n, TILE, cfg.occ_cell, dev, goals=NUM_UGV, occ_min=cfg.occ_min_hits,
-                                  decay=cfg.occ_decay)
+                                  decay=cfg.occ_decay, aerial_min=cfg.aerial_min_hits)
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.unmapped_smoke = torch.zeros_like(self.fire.intensity)
         self.exposed = torch.zeros_like(self.fire.intensity)

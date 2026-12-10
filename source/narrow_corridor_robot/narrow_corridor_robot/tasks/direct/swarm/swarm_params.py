@@ -89,6 +89,7 @@ class SwarmParams:
 
     occ_cell = 0.5
     occ_min_hits = 3
+    aerial_min_hits = 2
     occ_decay = 0.9
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
