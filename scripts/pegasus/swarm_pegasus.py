@@ -401,6 +401,9 @@ class PegasusSwarm(core.SwarmCore):
         self.wheels = self.ugvs.get_dof_indices(["joint_wheel_left", "joint_wheel_right"])
         self._read_ugvs()
         self._ugv_vel_w = torch.zeros(1, NUM_UGV, 3, device=self.device)
+        self._updates = None
+        self._physics_s = 0.0
+        self._diag = np.zeros(3)
         self._reset_mission(torch.zeros(1, dtype=torch.long, device=self.device), ugv_xy, uav_xyz[..., :2])
         self.fire_overlay = FireOverlay(stage, self.fire, self.fire.elev[0])
         idx = np.linspace(0, args.thermal_res - 1, THERMAL_SIDE).round().astype(int)
@@ -490,8 +493,19 @@ class PegasusSwarm(core.SwarmCore):
         targets = torch.stack([left[0], right[0]], dim=-1).cpu().numpy()
         self.ugvs.set_dof_velocity_targets(targets, dof_indices=self.wheels)
         p0 = self._ugv_p.clone()
-        for _ in range(self.cfg.decimation // 4):
+        t0 = self.world.current_time
+        if self._updates is None:
             self.world.step(render=True)
+            adv = self.world.current_time - t0
+            self._updates = int(np.clip(round(self.step_dt / adv), 1, self.cfg.decimation)) if adv > 0 else self.cfg.decimation // 4
+            n = self._updates - 1
+        else:
+            n = self._updates
+        for _ in range(n):
+            self.world.step(render=True)
+        self._physics_s += self.world.current_time - t0
+        wheel = torch.as_tensor(self.ugvs.get_dof_velocities(dof_indices=self.wheels).numpy()).abs().mean().item()
+        self._diag += np.array([np.abs(targets).mean(), wheel, 1.0])
         self._read_ugvs()
         self._ugv_vel_w = (self._ugv_p - p0) / self.step_dt
         self.episode_length_buf += 1
@@ -619,7 +633,10 @@ def main():
     metrics = {k: float(torch.as_tensor(v).flatten()[0]) for k, v in base.metrics().items()}
     metrics.update(method=args.method, steps=step + 1, wall_s=wall, sim_s=float(base._now()[0]),
                    realtime=float(base._now()[0]) / max(wall, 1e-6), seed=args.seed, thermal=args.thermal,
-                   backend="isaacsim6.2+pegasus", uav="Iris", ugv="NovaCarter")
+                   backend="isaacsim6.2+pegasus", uav="Iris", ugv="NovaCarter", physics_s=float(base._physics_s),
+                   updates_per_step=base._updates, wheel_cmd=float(base._diag[0] / max(base._diag[2], 1)),
+                   wheel_vel=float(base._diag[1] / max(base._diag[2], 1)),
+                   ugv_z=base._ugv_p[0, :, 2].tolist(), ugv_up=base._ugv_up()[0].tolist())
     with open(os.path.join(args.out, f"pegasus_{args.method}.json"), "w") as fh:
         json.dump(metrics, fh, indent=2)
     data = {k: np.stack([f[k] for f in frames]) for k in frames[0] if k != "t"}
