@@ -6,6 +6,9 @@ From: {{ BASE_SIF }}
     PORT_DIR=containers/pegasus_port
     PEGASUS_COMMIT=e13dc659686b09fffb05275988b70e5dc66983da
 
+%setup
+    for d in scratch vast share/apps state/partition1; do mkdir -p "${APPTAINER_ROOTFS}/$d"; done
+
 %files
     {{ PORT_DIR }} /opt/pegasus_port
 
