@@ -7,7 +7,11 @@ From: {{ BASE_SIF }}
     PEGASUS_COMMIT=e13dc659686b09fffb05275988b70e5dc66983da
 
 %setup
-    for d in scratch vast share/apps state/partition1; do mkdir -p "${APPTAINER_ROOTFS}/$d"; done
+    CONF="$(apptainer buildcfg SYSCONFDIR 2>/dev/null || true)/apptainer/apptainer.conf"
+    BINDS="$(sed -n 's/^[[:space:]]*bind path[[:space:]]*=[[:space:]]*//p' "$CONF" /etc/apptainer/apptainer.conf 2>/dev/null         | sed 's/.*://' | tr -d ' ')"
+    for d in /scratch /vast /projects /archive /work /share/apps /state/partition1 $BINDS; do
+        [ -e "${APPTAINER_ROOTFS}${d}" ] || mkdir -p "${APPTAINER_ROOTFS}${d}"
+    done
 
 %files
     {{ PORT_DIR }} /opt/pegasus_port
