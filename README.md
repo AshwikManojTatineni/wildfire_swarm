@@ -259,8 +259,10 @@ sbatch pegasus.slurm dijkstra --video
 sbatch pegasus.slurm policy --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/best_agent.pt
 ```
 
-One forest, one episode per job. Results go to `logs/results/pegasus_<job>/`: metrics JSON and a replay
-npz of the map frames. Physics runs at 240 Hz with 24 substeps per 0.1 s mission step.
+One forest, one episode per job. Results go to `logs/results/pegasus_<job>/`: metrics JSON, a replay
+npz of the map frames, and `pegasus_<method>_map.mp4`, the team's live map drawn with the same renderer as
+the Isaac Lab runs: true and mapped fire, smoke, coverage, radio links, each Carter's drone-issued goal
+and A* path, and its IMU+LiDAR position estimate (`--no_map` skips it). Physics runs at 240 Hz with 24 substeps per 0.1 s mission step.
 
 ## Cluster resources
 

@@ -27,6 +27,7 @@ parser.add_argument("--canopy_spread", type=float, default=1.6, help="Crown widt
 parser.add_argument("--video", action="store_true", help="Write a chase-camera RGB + thermal video.")
 parser.add_argument("--video_res", type=int, nargs=2, default=[1280, 720])
 parser.add_argument("--frame_every", type=int, default=1, help="Mission steps between replay frames.")
+parser.add_argument("--no_map", action="store_true", help="Skip the live team-map video drawn from the replay.")
 parser.add_argument("--gui", action="store_true", help="Open the Isaac Sim window.")
 args = parser.parse_args()
 
@@ -758,6 +759,14 @@ def main():
                         wind=base.wind[0].cpu().numpy(), suppress_radius=base.cfg.suppress_radius)
     print(json.dumps(metrics, indent=2))
     base.world.stop()
+    if not args.no_map:
+        import shutil
+
+        import map_video
+
+        npz = os.path.join(args.out, f"pegasus_{args.method}.npz")
+        out = os.path.join(args.out, f"pegasus_{args.method}_map.mp4")
+        shutil.rmtree(map_video.render(npz, out, f"Isaac Sim 6.2 + Pegasus: {args.method}"), ignore_errors=True)
 
 
 if __name__ == "__main__":

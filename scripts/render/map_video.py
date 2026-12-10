@@ -316,7 +316,7 @@ def render(replay, out, title="", replan=6, encode=True):
             "grey haze: smoke drifting with the wind   dark: burned forest",
             "blue tint: sections reached   cyan dashes: A* path to the AMR's drone-issued goal",
             "yellow line: where each UAV is heading (stale hotspot or unseen area)",
-            "white ring: where the AMR thinks it is (GPS + odometry + LiDAR map match)",
+            "white ring: where the AMR thinks it is (IMU odometry + LiDAR map match)",
             "white lines: radio links (60 m air, 30 m air-ground, 10 m ground)",
             "white dots: team obstacle map (UAV depth + AMR LiDAR)   squares: UAV view",
         ]
@@ -333,9 +333,16 @@ def render(replay, out, title="", replan=6, encode=True):
 
 
 def write_video(files, out, fps):
-    from moviepy.video.io.ImageSequenceClip import ImageSequenceClip
+    try:
+        from moviepy.video.io.ImageSequenceClip import ImageSequenceClip
+    except ImportError:
+        import imageio
 
-    ImageSequenceClip(files, fps=fps).write_videofile(str(out), codec="libx264", audio=False, logger=None)
+        with imageio.get_writer(str(out), fps=fps, codec="libx264", quality=7, macro_block_size=8) as writer:
+            for f in files:
+                writer.append_data(np.asarray(Image.open(f).convert("RGB")))
+    else:
+        ImageSequenceClip(files, fps=fps).write_videofile(str(out), codec="libx264", audio=False, logger=None)
     print(f"[MAP] video -> {out}")
 
 
