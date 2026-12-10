@@ -25,26 +25,10 @@ localize = load("localize", SWARM / "localize.py")
 classical = load("classical", SWARM / "classical.py")
 
 
-def env_cfg():
-    import ast
-
-    tree = ast.parse((SWARM / "swarm_env_cfg.py").read_text(encoding="utf-8"))
-    body = list(tree.body)
-    body += [n for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SwarmEnvCfg" for n in c.body]
-    out = {}
-    for node in body:
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            if isinstance(node.value, ast.Name) and node.value.id in out:
-                out[node.targets[0].id] = out[node.value.id]
-                continue
-            try:
-                out[node.targets[0].id] = ast.literal_eval(node.value)
-            except ValueError:
-                pass
-    return out
+params = load("swarm_params", SWARM / "swarm_params.py")
 
 
-CFG = env_cfg()
+CFG = params.params_dict()
 
 
 def mission_start():

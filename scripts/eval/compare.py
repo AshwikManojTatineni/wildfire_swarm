@@ -164,41 +164,10 @@ class IsaacBackend:
         return verts[used], faces.reshape(-1, 3)
 
     def team(self):
-        b, mission = self.base, self.mission
-        ugv, uav = b._ugv_local(), b._uav_local()
-        yaw = torch.stack([u.data.heading_w for u in b.ugvs], 1)
-        vel = torch.stack([u.data.root_lin_vel_w[:, :2] for u in b.ugvs], 1)
-        amr, air = slice(self.nu, None), slice(0, self.nu)
-        heat = b.maps.fused("heat", amr)
-        now = b._now()
-        priority = mission.spread_priority(heat, b.known_ever, b.ones, 0.1, b.exposed)
-        goal, ok, _ = b.maps.own_goals(self.nu, now, b.cfg.goal_ttl)
-        return self.classical.Team(b.loc.xy, yaw, vel, uav[..., :2], heat, priority, b.cover, b.fire.centers,
-                                   b.maps.fused_occ(), self.tile, mission.smoke_sense(b.smoke, uav[..., :2],
-                                                                                        self.tile), b.wind,
-                                   goal, ok, b.maps.fused("heat", air), b.maps.age("heat", now, air))
+        return self.base.team_state()
 
     def frame(self, k=0, planner=None):
-        b = self.base
-        o = b._origins()[k]
-        goal, ok, _ = b.maps.own_goals(self.nu, b._now(), b.cfg.goal_ttl)
-        uav_goal = getattr(planner, "uav_goal", None)
-        return {
-            "ugv_est": b.loc.xy[k].cpu().numpy(),
-            "ugv_goal": goal[k].cpu().numpy(),
-            "ugv_goal_ok": ok[k].cpu().numpy(),
-            "uav_goal": (np.full((self.nu, 2), np.nan, np.float32) if uav_goal is None
-                         else uav_goal[k].cpu().numpy().astype(np.float32)),
-            "t": np.float32(b._now()[k].item()),
-            "uav_pos": torch.stack([u.data.root_pos_w[k] - o for u in b.uavs]).cpu().numpy(),
-            "ugv_pos": torch.stack([u.data.root_pos_w[k] - o for u in b.ugvs]).cpu().numpy(),
-            "fire": b.fire.intensity[k].cpu().numpy().astype(np.float16),
-            "known": b.map_heat[k].cpu().numpy().astype(np.float16),
-            "cover": b.cover[k].cpu().numpy(),
-            "smoke": torch.log1p(b.smoke[k]).div(3.0).clamp(0, 1).cpu().numpy().astype(np.float16),
-            "occ": b.maps.fused_occ()[k].cpu().numpy(),
-            "links": b.maps.links[k].cpu().numpy(),
-        }
+        return self.base.map_frame(k, planner)
 
     def run(self, method, steps):
         torch.manual_seed(self.args.seed)

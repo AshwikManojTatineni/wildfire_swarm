@@ -1,0 +1,46 @@
+Bootstrap: localimage
+From: {{ BASE_SIF }}
+
+%arguments
+    BASE_SIF=isaac-sim_6.2.0.sif
+    PORT_DIR=containers/pegasus_port
+    PEGASUS_COMMIT=e13dc659686b09fffb05275988b70e5dc66983da
+
+%files
+    {{ PORT_DIR }} /opt/pegasus_port
+
+%post
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    command -v git >/dev/null || (apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*)
+
+    git clone https://github.com/PegasusSimulator/PegasusSimulator.git /opt/PegasusSimulator
+    git -C /opt/PegasusSimulator checkout --detach {{ PEGASUS_COMMIT }}
+    test "$(git -C /opt/PegasusSimulator rev-parse HEAD)" = "{{ PEGASUS_COMMIT }}"
+
+    EXT=/opt/PegasusSimulator/extensions/pegasus.simulator
+    cp -r /opt/pegasus_port/pegasus "$EXT/"
+    PY=/isaac-sim/python.sh
+    $PY /opt/pegasus_port/apply.py "$EXT"
+
+    $PY -m pip install --no-cache-dir "pymavlink>=2.4,<2.6" "toml>=0.10,<0.11" "pyyaml>=6,<7" \
+        "imageio>=2.34,<3" "imageio-ffmpeg>=0.5,<0.7" "skrl==1.4.3" "gymnasium>=1,<2"
+    $PY -c "import trimesh, warp, skrl, gymnasium; print('trimesh', trimesh.__version__, 'skrl', skrl.__version__)"
+    $PY -c "import numpy, scipy; print('numpy', numpy.__version__, 'scipy', scipy.__version__)"
+    $PY -m pip freeze > /opt/isaac_pip_freeze.txt
+    echo "{{ PEGASUS_COMMIT }}" > /opt/pegasus_commit
+    chmod -R a+rX /opt/PegasusSimulator /opt/pegasus_port /opt/isaac_pip_freeze.txt /opt/pegasus_commit
+    chmod -R a+rX /isaac-sim/kit/python 2>/dev/null || true
+
+%environment
+    export PEGASUS_EXT=/opt/PegasusSimulator/extensions/pegasus.simulator
+
+%labels
+    org.ncr.base nvcr.io/nvidia/isaac-sim:6.2.0
+    org.ncr.pegasus_commit {{ PEGASUS_COMMIT }}
+    org.ncr.pegasus_port isaacsim-6.2-experimental-api
+
+%test
+    /isaac-sim/python.sh -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version; print(sys.version)"
+    test "$(cat /opt/pegasus_commit)" = "{{ PEGASUS_COMMIT }}"
+    ! grep -rq "dynamic_control" /opt/PegasusSimulator/extensions/pegasus.simulator/pegasus/simulator/logic/vehicles

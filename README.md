@@ -35,6 +35,8 @@ wildfire_swarm/
 │   ├── method_videos.py              # one map video per method, plus a side-by-side mosaic
 │   ├── plots.py                      # graphs: time vs coverage, spots reached, time to reach all, convergence
 │   └── kinematic_sim.py              # small 2D stand-in for the simulator, for local checks only
+├── scripts/pegasus/swarm_pegasus.py # Isaac Sim 6.2 + Pegasus runner
+├── pegasus.slurm                 # GPU job for the Pegasus runner
 ├── scripts/fire_service.py           # fire service process: heat flux, costmap, smoke, robot heat dose
 ├── scripts/render/
 │   ├── render_replay.py              # Isaac Lab 3.0: rebuild forest 0, path-traced video with Flow flames
@@ -44,7 +46,9 @@ wildfire_swarm/
 ├── source/narrow_corridor_robot/
 │   └── narrow_corridor_robot/tasks/direct/swarm/
 │       ├── swarm_env_cfg.py          # scene, sensors, rates, rewards
-│       ├── swarm_env.py              # multi-agent env: control, sensing, fire, rewards, resets
+│       ├── swarm_params.py           # constants and mission parameters shared by every backend
+│       ├── swarm_core.py             # mission logic: sensing, fire, maps, rewards, resets, metrics
+│       ├── swarm_env.py              # Isaac Lab env: robots, RayCasters, actuation
 │       ├── forest.py                 # LARIAD-style forest tile (hilly ground, trees, rocks)
 │       ├── fire.py                   # fire spread / suppression grid, one per env, on the GPU
 │       ├── mission.py                # LiDAR, thermal readings, smoke and wind, fire priority
@@ -219,6 +223,24 @@ recording; the robots move exactly as the policy drove them in training's simula
 `./train.sh train` trains only; `./train.sh evaluate` and `./train.sh render` run the later steps alone.
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
+
+## Isaac Sim 6.2 + Pegasus run
+
+The same mission also runs outside Isaac Lab on Isaac Sim 6.2 with Pegasus Simulator (ported to the 6.2
+core APIs, `containers/pegasus_port/`). The three UAVs are Pegasus Iris multirotors with rotor-level dynamics
+and a geometric velocity controller; the six UGVs are 6.2 Jetbots driven through wheel velocity targets.
+The mission logic (fire, sensing, shared maps, localization, rewards, metrics) is the shared
+`swarm_core.py`, so planners and a trained MAPPO checkpoint run unchanged. Thermal and LiDAR rays are cast
+with warp against the forest mesh using the same patterns as the Isaac Lab RayCasters.
+
+```bash
+./install.sh pegasus
+sbatch pegasus.slurm dijkstra
+sbatch pegasus.slurm policy --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/best_agent.pt
+```
+
+One forest, one episode per job. Results go to `logs/results/pegasus_<job>/`: metrics JSON and a replay
+npz of the map frames. Physics runs at 240 Hz with 24 substeps per 0.1 s mission step.
 
 ## Cluster resources
 

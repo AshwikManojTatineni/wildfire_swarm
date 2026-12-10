@@ -16,6 +16,7 @@ set -euo pipefail
 WORK="/scratch/$USER/ncr_work"
 TAGS="2.3.2"
 [ "${1:-}" = "render" ] && TAGS="$TAGS 3.0.0"
+[ "${1:-}" = "pegasus" ] && TAGS=""
 
 export APPTAINER_CACHEDIR="$WORK/apptainer-cache"
 unset SINGULARITY_CACHEDIR
@@ -54,3 +55,23 @@ if [ "$(git -C "$LARIAD" rev-parse HEAD 2>/dev/null)" != "$LARIAD_COMMIT" ]; the
   git -C "$LARIAD" checkout -q "$LARIAD_COMMIT"
 fi
 du -sh "$LARIAD/terrain.generator/data"
+
+if [ "${1:-}" = "pegasus" ]; then
+  BASE_SIF="$WORK/isaac-sim_6.2.0.sif"
+  if [ ! -f "$BASE_SIF" ]; then
+    apptainer build --mksquashfs-args "-mem 8G -processors ${SLURM_CPUS_PER_TASK:-10}" "$BASE_SIF.part"       docker://nvcr.io/nvidia/isaac-sim:6.2.0
+    mv "$BASE_SIF.part" "$BASE_SIF"
+  fi
+  PEG_SIF="$WORK/isaac_pegasus62.sif"
+  if [ ! -f "$PEG_SIF" ]; then
+    apptainer build --fakeroot --build-arg BASE_SIF="$BASE_SIF"       --build-arg PORT_DIR="$SLURM_SUBMIT_DIR/containers/pegasus_port" "$PEG_SIF.part" containers/isaac_pegasus.def
+    mv "$PEG_SIF.part" "$PEG_SIF"
+  fi
+  ls -lh "$PEG_SIF"
+  ASSETS62="$WORK/assets62/Isaac"
+  BASE62="https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2/Isaac"
+  for f in Robots/NVIDIA/Jetbot/jetbot.usd Robots/NVIDIA/Jetbot/configuration/jetbot_robot_schema.usd; do
+    [ -s "$ASSETS62/$f" ] || curl -fsSL --create-dirs -o "$ASSETS62/$f" "$BASE62/$f"
+  done
+  find "$ASSETS62" -name "*.usd" -exec ls -lh {} +
+fi
