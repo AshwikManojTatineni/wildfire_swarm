@@ -88,6 +88,7 @@ def _lidar_cfg(i: int, z: float = SwarmParams.lidar_heights[0]) -> RayCasterCfg:
 @configclass
 class SwarmEnvCfg(DirectMARLEnvCfg, SwarmParams):
     decimation = SwarmParams.decimation
+    trail_period = 0.0
     episode_length_s = SwarmParams.episode_length_s
     possible_agents = [*UAV_NAMES, *UGV_NAMES]
     action_spaces = {n: 2 for n in possible_agents}

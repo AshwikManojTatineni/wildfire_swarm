@@ -117,6 +117,9 @@ def test_core_runs_and_matches_policy_sizes():
     assert (host.map_heat > 0).any()
     frame = host.map_frame(0, planner)
     assert frame["uav_pos"].shape == (params.NUM_UAV, 3)
+    assert frame["map"].shape == (host.maps.m, host.maps.m) and (frame["map"] < 0).any()
+    assert frame["ugv_trail"].shape == (params.NUM_UGV, classical.TRAIL_LEN, 2)
+    assert host._trail_tick >= 1
 
 
 def test_ray_patterns_match_isaac_lab_layout():

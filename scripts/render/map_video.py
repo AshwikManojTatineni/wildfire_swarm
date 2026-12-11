@@ -123,7 +123,7 @@ def render(replay, out, title="", replan=6, encode=True):
     nu, ng = uav.shape[1], ugv.shape[1]
     frames = len(ugv)
     has = {k: k in rp.files for k in ("cost", "smoke", "known", "cover", "dose", "flux", "svc_t", "svc_ms", "t",
-                                      "occ", "links", "ugv_goal", "uav_goal", "ugv_est")}
+                                      "occ", "links", "ugv_goal", "uav_goal", "ugv_est", "map", "ugv_trail")}
     planner = Planner(trees, size)
 
     g = np.linspace(-size / 2, size / 2, 160)
@@ -139,11 +139,19 @@ def render(replay, out, title="", replan=6, encode=True):
 
     for species, xy, _, h, r in trees:
         u, v = to_px(xy)
+        if has["map"]:
+            rt = max(r * px, 2.0)
+            cd.ellipse((u - rt, v - rt, u + rt, v + rt), outline=(255, 255, 255, 70), width=1)
+            continue
         rc = 0.22 * h * px
         shade = {"birch": (150, 190, 100, 120), "spruce": (25, 80, 35, 150), "pine": (80, 110, 40, 140)}[species]
         cd.ellipse((u - rc, v - rc, u + rc, v + rc), fill=shade)
         cd.ellipse((u - 1.5, v - 1.5, u + 1.5, v + 1.5), fill=(50, 30, 15, 255))
-    background = Image.alpha_composite(background.convert("RGBA"), canopy)
+    if has["map"]:
+        background = Image.blend(background.convert("RGB"), Image.new("RGB", (MAP, MAP), (20, 22, 20)), 0.6)
+        ref = canopy
+    else:
+        background = Image.alpha_composite(background.convert("RGBA"), canopy)
 
     big, small = font(18), font(13)
     frame_dir = os.path.splitext(out)[0] + "_frames"
@@ -175,7 +183,11 @@ def render(replay, out, title="", replan=6, encode=True):
                     targets[i] = None
                     gx, gy = rp["ugv_goal"][k][i]
                     labels[i] = f"({gx:+.0f},{gy:+.0f})"
-                    paths[i] = planner.plan(ugv[k, i, :2], rp["ugv_goal"][k][i], cost)
+                    if has["ugv_trail"]:
+                        paths[i] = (np.r_[ugv[k, i:i + 1, :2], rp["ugv_trail"][k][i]]
+                                    if rp["ugv_trail_ok"][k][i] else None)
+                    else:
+                        paths[i] = planner.plan(ugv[k, i, :2], rp["ugv_goal"][k][i], cost)
                 elif has["ugv_goal"]:
                     targets[i], labels[i], paths[i] = None, "explore", None
                 elif j >= 0:
@@ -198,6 +210,14 @@ def render(replay, out, title="", replan=6, encode=True):
 
         img = Image.new("RGBA", (W, H), (18, 20, 24, 255))
         img.paste(background, (0, 0))
+        if has["map"]:
+            team = rp["map"][k]
+            rgba = np.zeros((*team.shape, 4), np.uint8)
+            rgba[team < 0] = (176, 160, 120, 210)
+            rgba[team > 0] = (25, 12, 4, 255)
+            layer = Image.fromarray(np.transpose(rgba, (1, 0, 2))[::-1].copy()).resize((MAP, MAP), Image.NEAREST)
+            img.alpha_composite(layer, (0, 0))
+            img.alpha_composite(ref, (0, 0))
         over = Image.new("RGBA", (MAP, MAP))
         d = ImageDraw.Draw(over)
         sw = size / SECTIONS * px
@@ -227,7 +247,7 @@ def render(replay, out, title="", replan=6, encode=True):
         for (i, j) in zip(*np.nonzero(known > HOT)):
             u, v = to_px(centers[i, j])
             d.rectangle((u - cs / 2, v - cs / 2, u + cs / 2, v + cs / 2), outline=(255, 255, 120, 220), width=1)
-        if has["occ"]:
+        if has["occ"] and not has["map"]:
             occ = rp["occ"][k]
             og = size / occ.shape[0]
             for (i, j) in zip(*np.nonzero(occ)):
@@ -253,6 +273,11 @@ def render(replay, out, title="", replan=6, encode=True):
         for i in range(ng):
             if paths[i] is not None and len(paths[i]) > 1:
                 pts = [tuple(p) for p in to_px(paths[i])]
+                if has["ugv_trail"]:
+                    d.line(pts, fill=(*UGV_COLOR, 230), width=3)
+                    for q in pts[1:]:
+                        d.ellipse((q[0] - 3, q[1] - 3, q[0] + 3, q[1] + 3), fill=(*UGV_COLOR, 255))
+                    continue
                 for a0, a1 in zip(pts[:-1:2], pts[1::2]):
                     d.line([a0, a1], fill=(*UGV_COLOR, 230), width=3)
         for z_i, z in enumerate(zones):
@@ -290,6 +315,9 @@ def render(replay, out, title="", replan=6, encode=True):
             f"({100.0 * burned.mean():4.1f} % of forest)",
             f"known fire zones {len(zones)}   sections reached {int(cover.sum())}/{SECTIONS ** 2}",
         ]
+        if has["map"]:
+            team = rp["map"][k]
+            lines.append(f"team map: {100.0 * (team != 0).mean():4.1f} % mapped, {int((team > 0).sum())} obstacle cells")
         if has["svc_t"]:
             lag = t - float(rp["svc_t"][k]) if rp["svc_t"][k] >= 0 else float("nan")
             lines.append(f"fire service: {float(rp['svc_ms'][k]):4.1f} ms per update, answer lag {lag:4.2f} s")
@@ -311,15 +339,21 @@ def render(replay, out, title="", replan=6, encode=True):
                    font=small, fill=(*UGV_COLOR, 255))
         y += 34
         notes = [
+            "tan: ground the team has seen free   black: obstacles seen   dark: still unknown",
+            "faint rings: true trunks (not given to the robots)",
+        ] if has["map"] else []
+        notes += [
             "orange: burning (true fire)   yellow outline: fire the team has mapped",
             "red haze: fire-service heat-flux costmap (0-100 = 0-83 kW/m2)",
             "grey haze: smoke drifting with the wind   dark: burned forest",
-            "blue tint: sections reached   cyan dashes: A* path to the AMR's drone-issued goal",
+            ("blue tint: sections reached   cyan line + dots: drone-scanned trail and waypoints" if has["map"]
+             else "blue tint: sections reached   cyan dashes: A* path to the AMR's drone-issued goal"),
             "yellow line: where each UAV is heading (stale hotspot or unseen area)",
             "white ring: where the AMR thinks it is (IMU odometry + LiDAR map match)",
             "white lines: radio links (60 m air, 30 m air-ground, 10 m ground)",
-            "white dots: team obstacle map (UAV depth + AMR LiDAR)   squares: UAV view",
         ]
+        notes.append("squares: UAV thermal view" if has["map"]
+                     else "white dots: team obstacle map (UAV depth + AMR LiDAR)   squares: UAV view")
         for row, line in enumerate(notes):
             d.text((x, y + 18 * row), line, font=small, fill=(150, 160, 175, 255))
         img.convert("RGB").save(os.path.join(frame_dir, f"{k:05d}.png"))

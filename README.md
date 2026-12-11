@@ -66,12 +66,12 @@ wildfire_swarm/
 | Model | Crazyflie 2.x quadrotor (`cf2x.usd`), spinning propellers, holds level attitude at 10, 11 or 12 m | Nova Carter (`nova_carter.usd`), two driven wheels and two swivel casters |
 | Control | velocity controller applies a world-frame force to the body, gravity compensated | differential drive: speed and yaw rate become left/right wheel-velocity targets |
 | Action (2) | horizontal velocity, up to 2 m/s | forward speed up to 1 m/s, yaw rate up to 2 rad/s |
-| Sensor | downward thermal + depth camera, 17 x 17 rays over 12 x 12 m (trunks block the view and show up as obstacles), smoke | two 180-ray 2D LiDARs at 0.1 m and 0.3 m (pooled to 36 in the observation), 10 m range, smoke |
+| Sensor | downward thermal + depth camera, 17 x 17 rays over 12 x 12 m (trunk tops become obstacles, ground it reaches becomes free), smoke | two 180-ray 2D LiDARs at 0.1 m and 0.3 m (pooled to 36 in the observation), 10 m range, smoke |
 | Observation | position, velocity, thermal image max-pooled to 5 x 5, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other UAVs' positions, 8 x 8 map of how stale each area of its heat map is | estimated position (IMU/wheel odometry + LiDAR map match, no GPS), velocity, heading, 36 ranges, its own 8 x 8 heat and priority maps, 4 x 4 coverage map, smoke (level, gradient), wind, radio links, the other ground robots' positions, its drone-issued goal (offset, valid, age) |
 
 - **Forest:** each environment sits on a 20 x 20 m tile built the way the LARIAD Offroad-Nav terrain
-  generator does it: Perlin fBm hills, birch, spruce and pine at 8-14 trees per 100 m² (about 30-55 trees per tile, trunks at
-  least 1.3 m apart so the Carters can still pass), and 1-3 rocks per 100 m². The middle 3 m is a flat
+  generator does it: Perlin fBm hills, birch, spruce and pine at 22-30 trees per 100 m² (about 90-115 trunks and rocks per tile, every
+  trunk and rock at least 1.0 m clear of the next, so a Carter fits through each gap but only just). The middle 3 m is a flat
   clearing near the west edge of the tile (5 m left of centre), where the team starts. The hills use LARIAD's default noise (6 octaves,
   persistence 0.3) and are 0.75-1.5 m high; slopes stay under about 20° so the Carters can drive. Trees are
   4-7.5 m tall, below the UAV's 10 m flight height. There are 64 different tiles. Training uses trunk
@@ -106,21 +106,27 @@ wildfire_swarm/
   robots carry no thermal sensor: they learn where fire is, and how strong it is, only from the
   UAV maps relayed to them and the goals the UAVs post. Fire priority uses only what the team has
   mapped (cells seen hot count as burned), not the true fire state.
-- **Consensus maps:** every robot keeps its own heat map, smoke map (each cell stamped with the time
-  it was seen) and a 0.5 m obstacle map with two layers. The aerial layer comes from the UAVs' depth
-  view: a ray that stops above 2.2 m hit a trunk, and that cell stays an obstacle. The UAVs fly above
-  the canopy with GPS (0.5 m noise, 5 Hz fixes blended into a dead-reckoned estimate); the heat and
-  obstacle cells they write are placed with that estimate, so GPS error moves the map. This is the team's path map. The LiDAR layer holds the ground robots'
-  recent hits; it fades by 10 % per step and a cell counts only after about 3 hits, so a hit placed a
-  little wrong by a pose error never becomes a wall. A LiDAR hit counts only when both LiDARs see it
-  at the same range (within 0.25 m): a trunk or rock is vertical, a hillside is not. Robots in radio
-  range swap maps each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground 10 m, 5 % of messages
-  lost): heat and smoke keep the newest reading, obstacle layers merge. News travels one hop per step, so a robot out of range
-  plans on an old map. Each robot observes its own map, not the team's.
+- **Consensus maps:** the forest is unmapped at the start: no robot is given the trees or the ground.
+  Every robot keeps its own heat map, smoke map (each cell stamped with the time it was seen) and a
+  0.25 m log-odds terrain map built only from its own sensors. A UAV's thermal ray that stops above
+  2.2 m hit a trunk top (+2); one that reaches the ground marks that spot free (-1). Under a closed
+  crown the ray sees nothing: about half of each crown (in 1 m patches) is closed, so from above the
+  UAVs only see the trails between crowns. The UAVs fly above the canopy with GPS (0.5 m noise, 5 Hz
+  fixes blended into a dead-reckoned estimate) and place what they see with that estimate. A Carter's
+  LiDAR hit marks an obstacle (+3) and every cell the beam crossed free (-1); a hit counts only when
+  both LiDARs see it at the same range (within 0.25 m): a trunk or rock is vertical, a hillside is
+  not. Each robot's own layer is capped at +12 / -3, so a LiDAR wall outvotes a drone's blurry free
+  reading. Robots in radio range swap maps each step (UAV-UAV 60 m, UAV-ground 30 m, ground-ground
+  10 m, 5 % of messages lost): each robot keeps the newest copy of every teammate's layer and the map
+  it plans on is the sum of the layers, so every sensor counts once (sensor fusion, not a vote).
+  Heat and smoke keep the newest reading. A cell is an obstacle at +3 or more, free at -2 or less,
+  unknown in between. News travels one hop per step, so a robot out of range plans on an old map.
 - **Localization:** a ground robot does not know its true position and has no GPS under the canopy. It
   integrates IMU and wheel odometry (5 % noise) and then shifts its
-  estimate by up to 0.5 m to where its LiDAR scan best lines up with the aerial obstacle map. The
-  estimate is what it observes, writes its maps with and reports to the team; `loc_error` in the
+  estimate by up to 0.5 m to where its LiDAR scan best lines up with the obstacles on its own fused map
+  (its earlier scans plus what the UAVs and the other Carters mapped). The estimate is what it
+  observes, writes its maps with and broadcasts to the team; the UAVs cannot see the Carters under the
+  canopy and only know where they are from these radio reports; `loc_error` in the
   metrics is the mean distance between estimate and truth.
 - **Drone goals:** every step each UAV ranks the fires on its own map by size (the summed priority
   within 2 m of each peak), gives each fire ground robots in proportion to its size (about one per
@@ -172,8 +178,13 @@ wildfire_swarm/
   one task allocation: targets are the peaks of the priority map, weighted by fire size, and each
   ground robot is assigned one greedily by size / (distance + 2), at most as many robots per fire as
   its size calls for. A ground robot that holds a valid drone goal drives to it instead. They plan
-  from the estimated positions on the team's merged obstacle map (aerial + LiDAR), not the true
-  forest, with a 0.75 m keep-out band along the tile edge. The UAVs run the monitoring rule above. The methods differ in how the ground robots move to their target:
+  from the estimated positions on the ground robots' fused map, not the true forest, with a 0.75 m
+  keep-out band along the tile edge. Obstacles are grown by 0.4 m (a round kernel, so 1 m gaps stay
+  open) and unknown cells cost three times as much as cells seen free. Every 2 s one UAV (in turn)
+  plans a trail on its own fused map from each Carter's reported position to its goal, favouring
+  ground it has seen through the canopy, and posts it as up to 8 waypoints 1.5 m apart. A Carter with
+  a fresh trail (under 6 s old) steers for the first waypoint more than 2 m ahead of it and plans
+  around anything its own LiDAR finds on the way. Trails are off in training. The UAVs run the monitoring rule above. The methods differ in how the ground robots move to their target:
 
   | Method | Family |
   | --- | --- |
@@ -244,11 +255,14 @@ edge. Crowns are widened (`--canopy_spread`, default 1.6) so the canopy closes o
 only the fire's glow and lights show through. The trunk, rock and terrain meshes are the physics colliders
 and the LiDAR/thermal ray targets, as in training. Each Iris's thermal readings come from rays that pass
 the foliage, like the Isaac Lab sensor (`--thermal camera` uses an RTX depth camera instead, which the
-canopy blocks). The drones post a waypoint for each Carter on the shared goal board, which reaches the
-Carters over the radio links (range and loss as in training); each Carter localizes with IMU odometry and
-LiDAR scan matching. `--video` writes a chase-camera video with markers for every Iris and Carter, the
-radio links, the waypoints and each Carter's IMU+LiDAR estimate, an aerial view from Iris 0 and the
-three thermal views.
+canopy blocks); the closed part of the canopy (from the real trunk positions and the crown size) hides
+the ground and trunk tops from those rays. The team starts with no map and builds the fused map above
+from the Iris thermal rays and the Carter LiDARs. The drones post a goal and a scanned trail for each
+Carter on the shared boards, which reach the Carters over the radio links (range and loss as in
+training); each Carter localizes with IMU odometry and LiDAR scan matching against that map and
+reports its position back. `--video` writes a chase-camera video with markers for every Iris and
+Carter, the radio links, the goals, the trails and each Carter's IMU+LiDAR estimate, an aerial view
+from Iris 0 and the three thermal views.
 The mission logic (fire, sensing, shared maps, localization, rewards, metrics) is the shared
 `swarm_core.py`, so planners and a trained MAPPO checkpoint run unchanged. Thermal and LiDAR rays are cast
 with warp against the forest mesh using the same patterns as the Isaac Lab RayCasters.
@@ -261,8 +275,11 @@ sbatch pegasus.slurm policy --checkpoint logs/skrl/ncr_swarm/<run>/checkpoints/b
 
 One forest, one episode per job. Results go to `logs/results/pegasus_<job>/`: metrics JSON, a replay
 npz of the map frames, and `pegasus_<method>_map.mp4`, the team's live map drawn with the same renderer as
-the Isaac Lab runs: true and mapped fire, smoke, coverage, radio links, each Carter's drone-issued goal
-and A* path, and its IMU+LiDAR position estimate (`--no_map` skips it). Physics runs at 240 Hz with 24 substeps per 0.1 s mission step.
+the Isaac Lab runs, with the team's fused terrain map growing from nothing (seen free, obstacle,
+unknown, true trunks as faint rings for comparison), true and mapped fire, smoke, coverage, radio
+links, each Carter's drone-issued goal and scanned trail, and its IMU+LiDAR position estimate
+(`--no_map` skips it). The metrics JSON adds `map_known`, `map_trunk_cells_found`,
+`map_false_obstacles` and `canopy_closed`. Physics runs at 240 Hz with 24 substeps per 0.1 s mission step.
 
 ## Cluster resources
 

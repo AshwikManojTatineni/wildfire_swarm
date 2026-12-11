@@ -29,10 +29,10 @@ class ForestParams:
     clearing_radius = 3.5
     clearing_offset = START_XY
     clearing_blend = 6.0
-    tree_density_range = (8.0, 14.0)
+    tree_density_range = (22.0, 30.0)
     tree_height_range = (4.0, 7.5)
     species_mix = {"birch": 40.0, "spruce": 35.0, "pine": 25.0}
-    tree_gap = 1.3
+    tree_gap = 1.0
     rock_density_range = (1.0, 3.0)
     rock_radius_range = (0.15, 0.4)
 
@@ -87,10 +87,16 @@ class SwarmParams:
     collision_dist = 0.5
     ugv_pair_dist = 1.0
 
-    occ_cell = 0.5
-    occ_min_hits = 3
-    aerial_min_hits = 2
-    occ_decay = 0.9
+    occ_cell = 0.25
+    lidar_every = 2
+    lidar_hit_w = 3.0
+    lidar_free_w = -1.0
+    thermal_top_w = 2.0
+    thermal_ground_w = -1.0
+    canopy_crown = 1.4
+    canopy_closed = 0.55
+    trail_period = 2.0
+    trail_ttl = 6.0
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
     comm_range_ground = 10.0

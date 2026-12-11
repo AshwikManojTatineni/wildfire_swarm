@@ -32,10 +32,48 @@ def pool_grid(values: torch.Tensor, out: int) -> torch.Tensor:
     return pooled.reshape(*values.shape[:-1], out * out)
 
 
-def aerial_obstacles(hits_w: torch.Tensor, origins: torch.Tensor, ground_z_max: float):
-    local = hits_w - origins.unsqueeze(1)
-    ok = torch.isfinite(local).all(-1) & (local[..., 2] >= ground_z_max)
-    return torch.nan_to_num(local[..., :2]), ok
+def thermal_evidence(local: torch.Tensor, ground_z_max: float, seen: torch.Tensor):
+    ok = torch.isfinite(local).all(-1) & seen
+    xy = torch.nan_to_num(local[..., :2], posinf=1e6, neginf=-1e6)
+    top = ok & (local[..., 2] >= ground_z_max)
+    return xy, top, ok & ~top
+
+
+def lidar_evidence(xy: torch.Tensor, ranges: torch.Tensor, angles: torch.Tensor, solid: torch.Tensor, far: float,
+                   cell: float, every: int = 2):
+    r, a, s = ranges[..., ::every], angles[..., ::every], solid[..., ::every]
+    d = torch.stack([torch.cos(a), torch.sin(a)], dim=-1)
+    hit = xy.unsqueeze(-2) + r.unsqueeze(-1) * d
+    hit_ok = s & (r < far - 0.05)
+    t = (torch.arange(int(math.ceil(far / cell)), device=xy.device, dtype=torch.float32) + 0.5) * cell
+    free = xy[..., None, None, :] + t[:, None] * d.unsqueeze(-2)
+    free_ok = t < (r.unsqueeze(-1) - cell)
+    return hit, hit_ok, free.flatten(-3, -2), free_ok.flatten(-2)
+
+
+def canopy_mask(trees: torch.Tensor, m: int, size: float, crown: float, closed: float, gen: torch.Generator,
+                patch: float = 1.0) -> torch.Tensor:
+    cell = size / m
+    c = (torch.arange(m, device=trees.device, dtype=torch.float32) + 0.5) * cell - size / 2
+    gx, gy = torch.meshgrid(c, c, indexing="ij")
+    under = torch.zeros(trees.shape[0], m, m, dtype=torch.bool, device=trees.device)
+    for chunk in trees.split(64, dim=1):
+        d = torch.hypot(gx - chunk[..., 0, None, None], gy - chunk[..., 1, None, None])
+        under |= ((d < crown) & (chunk[..., 2, None, None] > 0)).any(dim=1)
+    k = max(1, int(round(patch / cell)))
+    coarse = torch.rand(trees.shape[0], 1, -(-m // k), -(-m // k), generator=gen, device=trees.device)
+    noise = F.interpolate(coarse, scale_factor=k, mode="nearest")[:, 0, :m, :m]
+    return under & (noise < closed)
+
+
+def grid_value(grid: torch.Tensor, xy: torch.Tensor, size: float) -> torch.Tensor:
+    m = grid.shape[-1]
+    idx = torch.floor((xy + size / 2) / (size / m)).long()
+    inside = ((idx >= 0) & (idx < m)).all(-1)
+    idx = idx.clamp(0, m - 1)
+    lin = (idx[..., 0] * m + idx[..., 1]).flatten(1)
+    out = grid.flatten(1).gather(1, lin).view(idx.shape[:-1])
+    return out & inside if out.dtype == torch.bool else out * inside
 
 
 def update_map(map_heat: torch.Tensor, readings: torch.Tensor, flat: torch.Tensor, valid: torch.Tensor, thr: float):

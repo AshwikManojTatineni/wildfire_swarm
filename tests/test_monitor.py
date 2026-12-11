@@ -1,3 +1,4 @@
+import math
 import sys
 from pathlib import Path
 
@@ -77,17 +78,52 @@ def test_targets_stay_off_the_tile_edge():
     assert valid[0, 0] and xy[0, 0].abs().max() <= 10.0 - classical.EDGE + 1e-6
 
 
-def test_aerial_map_persists_and_lidar_layer_fades():
-    m = consensus.ConsensusMaps(1, 2, 4, 8.0, 1.0, "cpu", occ_min=3, decay=0.5)
-    m.mark_occupied(0, torch.tensor([[[0.2, 0.2]]]), torch.ones(1, 1, dtype=torch.bool), persistent=True)
-    pts = torch.tensor([[[2.2, 2.2]] * 4])
-    m.mark_occupied(1, pts, torch.ones(1, 4, dtype=torch.bool))
-    assert m.occ[0, 0].sum() == 1 and m.occ[0, 1].sum() == 1
-    m.decay()
-    assert m.occ[0, 1].sum() == 0
-    m.links[0, 0, 1] = m.links[0, 1, 0] = True
-    m.exchange()
-    assert m.aerial[0, 1].sum() == 1 and m.fused_occ().sum() == 1
+def test_thermal_sees_trunk_tops_and_ground_but_not_under_closed_canopy():
+    local = torch.tensor([[[0.0, 0.0, 6.0], [2.0, 0.0, 0.1], [4.0, 0.0, 0.1], [1.0, 1.0, float("inf")]]])
+    seen = torch.tensor([[True, True, False, True]])
+    xy, top, ground = mission.thermal_evidence(local, 2.2, seen)
+    assert top.tolist() == [[True, False, False, False]]
+    assert ground.tolist() == [[False, True, False, False]]
+
+
+def test_lidar_marks_the_hit_and_clears_the_ray():
+    xy = torch.zeros(1, 1, 2)
+    hit, hit_ok, free, free_ok = mission.lidar_evidence(xy, torch.tensor([[[3.0, 10.0]]]),
+                                                        torch.tensor([[[0.0, math.pi]]]),
+                                                        torch.tensor([[[True, False]]]), 10.0, 0.5, every=1)
+    assert torch.allclose(hit[0, 0, 0], torch.tensor([3.0, 0.0])) and hit_ok[0, 0].tolist() == [True, False]
+    cleared = free[0, 0][free_ok[0, 0]]
+    assert cleared[:, 0].max() < 3.0 and cleared[:, 0].min() < -9.0
+
+
+def test_canopy_closes_only_under_crowns():
+    trees = torch.tensor([[[0.0, 0.0, 0.2]]])
+    g = torch.Generator().manual_seed(0)
+    mask = mission.canopy_mask(trees, 40, 20.0, 1.5, 1.0, g)
+    assert mask[0, 20, 20] and not mask[0, 0, 0]
+
+
+def test_trail_threads_a_gap_and_carter_aims_along_it():
+    occ = torch.zeros(1, 80, 80, dtype=torch.bool)
+    occ[0, 40, :] = True
+    occ[0, 40, 60:64] = False
+    start, goal = torch.tensor([[[-5.0, 0.0]]]), torch.tensor([[[5.0, 0.0]]])
+    pts, ok = classical.trails(occ, None, start, goal, 20.0)
+    assert ok.all()
+    crossing = pts[0, 0][(pts[0, 0, :, 0] > -0.5) & (pts[0, 0, :, 0] < 0.5)]
+    assert len(crossing) == 0 or (crossing[:, 1] > 4.0).all()
+    assert (pts[0, 0, :, 1] > 2.0).any()
+    aim = classical.trail_aim(start, goal, pts, ok)
+    assert aim[0, 0, 1] > 0.5
+
+
+def test_dense_forest_keeps_a_carter_sized_gap():
+    t, _ = ks.forest(2, 0)
+    for k in range(2):
+        rows = t[k][t[k][:, 0] < 100]
+        d = (rows[:, None, :2] - rows[None, :, :2]).norm(dim=-1) - rows[:, None, 2] - rows[None, :, 2]
+        d.fill_diagonal_(9.0)
+        assert len(rows) > 80 and d.min() >= 1.0 - 1e-3
 
 
 def test_ignition_keeps_off_the_edge():
@@ -101,12 +137,12 @@ def test_ignition_keeps_off_the_edge():
 def test_scan_match_pulls_a_drifted_estimate_back():
     m = consensus.ConsensusMaps(1, 1, 20, 20.0, 0.5, "cpu")
     wall = torch.stack([torch.full((40,), 3.25), torch.linspace(-9.8, 9.8, 40)], -1)[None]
-    m.mark_occupied(0, wall, torch.ones(1, 40, dtype=torch.bool), persistent=True)
+    m.observe(0, wall, torch.ones(1, 40, dtype=torch.bool), 3.0, torch.tensor([0.0]))
     loc = localize.Localizer(1, 1, "cpu", match_gain=1.0)
     loc.reset(torch.tensor([0]), torch.tensor([[[0.5, 0.0]]]))
     rel = (wall - torch.tensor([0.0, 0.0]))[:, None]
     for _ in range(4):
-        loc.match(m.aerial, rel, torch.ones(1, 1, 40, dtype=torch.bool), 0.5, 20.0)
+        loc.match(m.occ, rel, torch.ones(1, 1, 40, dtype=torch.bool), 0.5, 20.0)
     assert loc.error(torch.zeros(1, 1, 2)) < 0.3
 
 

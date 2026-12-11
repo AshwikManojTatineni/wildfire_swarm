@@ -68,11 +68,12 @@ def swarm_modules():
         pkg = types.ModuleType(name)
         pkg.__path__ = [str(SWARM)]
         sys.modules[name] = pkg
-    return {m: importlib.import_module(f"{name}.{m}") for m in ("swarm_core", "swarm_params", "classical", "forest")}
+    return {m: importlib.import_module(f"{name}.{m}") for m in ("swarm_core", "swarm_params", "classical", "forest",
+                                                                         "mission")}
 
 
 M = swarm_modules()
-core, P, classical = M["swarm_core"], M["swarm_params"], M["classical"]
+core, P, classical, mission = M["swarm_core"], M["swarm_params"], M["classical"], M["mission"]
 NUM_UAV, NUM_UGV, TILE = P.NUM_UAV, P.NUM_UGV, P.TILE
 THERMAL_SIDE = int(round(math.sqrt(len(core.thermal_pattern(types.SimpleNamespace(**P.params_dict()), "cpu")[0]))))
 wp.init()
@@ -165,6 +166,15 @@ def forest_world(seed: int):
     shift = np.array([TILE / 2, TILE / 2, 0.0], np.float32)
     parts = [(np.asarray(m.vertices, np.float32) - shift, np.asarray(m.faces, np.int64)) for m in meshes]
     return parts
+
+
+def trunk_table(parts, device):
+    rows = []
+    for v, _ in parts[1:]:
+        lo, hi = v.min(0), v.max(0)
+        if hi[2] - lo[2] > 2.0:
+            rows.append(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (hi[0] - lo[0]) / 2))
+    return torch.tensor(rows or [(1e3, 1e3, 0.0)], dtype=torch.float32, device=device)[None]
 
 
 def merge(parts):
@@ -333,6 +343,11 @@ class PegasusSwarm(core.SwarmCore):
         self.caster = RayCaster(self.verts, self.faces, self.device)
         self.thermal_starts, self.thermal_dirs = core.thermal_pattern(self.cfg, self.device)
         self.lidar_dirs = core.lidar_pattern(P.LIDAR_SCAN, self.device)
+        self.lidar_az = torch.atan2(self.lidar_dirs[:, 1], self.lidar_dirs[:, 0])
+        self.trunks = trunk_table(parts, self.device)
+        gen = torch.Generator(device=self.device).manual_seed(seed + 3)
+        crown = self.cfg.canopy_crown * args.canopy_spread / 1.6
+        self.canopy = mission.canopy_mask(self.trunks, self.maps.m, TILE, crown, self.cfg.canopy_closed, gen)
 
         self.pg = PegasusInterface()
         self.pg.set_world_settings(physics_dt=self.physics_dt, rendering_dt=4 * self.physics_dt)
@@ -465,6 +480,9 @@ class PegasusSwarm(core.SwarmCore):
         starts = pos[:, None, :].expand(-1, len(self.lidar_dirs), -1)
         return self.caster.cast(starts, self.lidar_dirs, self.cfg.lidar_range), pos
 
+    def _lidar_angles(self, i, rays):
+        return self.lidar_az[None].expand(1, -1)
+
     def _after_mission_step(self):
         if self.fire_overlay is not None:
             self.fire_overlay.update()
@@ -510,6 +528,7 @@ class PegasusSwarm(core.SwarmCore):
 VIEW = np.array([-0.32, -0.32, 0.89]) / np.linalg.norm([-0.32, -0.32, 0.89])
 FOCAL, APERTURE = 24.0, 20.955
 UAV_COLOR, UGV_COLOR, WAY_COLOR, LINK_COLOR = (255, 214, 0), (0, 200, 255), (120, 255, 120), (255, 255, 255)
+TRAIL_COLOR = (255, 120, 220)
 
 
 def make_camera(stage, path, res, focal):
@@ -590,6 +609,8 @@ class ChaseVideo:
         goal, ok, _ = base.maps.own_goals(NUM_UAV, base._now(), base.cfg.goal_ttl)
         goal, ok = goal[0].cpu().numpy(), ok[0].cpu().numpy()
         goal3 = np.c_[goal, base.height(goal) + 0.1]
+        trail, trail_ok = base.maps.own_trails(NUM_UAV, base._now(), base.cfg.trail_ttl)
+        trail, trail_ok = trail[0].cpu().numpy(), trail_ok[0].cpu().numpy()
         links = base.maps.links[0].cpu().numpy()
 
         def px(p):
@@ -605,6 +626,12 @@ class ChaseVideo:
                 if links[a, NUM_UAV + b] and vu[a] and vg[b]:
                     draw.line([tuple(pu[a]), tuple(pg[b])], fill=(*LINK_COLOR, 70), width=1)
         for b in range(NUM_UGV):
+            if trail_ok[b] and ok[b]:
+                pts = np.r_[ugv[b:b + 1, :2], trail[b]]
+                pt, vt = px(np.c_[pts, base.height(pts) + 0.15])
+                for a0, a1, s0, s1 in zip(pt[:-1], pt[1:], vt[:-1], vt[1:]):
+                    if s0 and s1:
+                        draw.line([tuple(a0), tuple(a1)], fill=(*TRAIL_COLOR, 200), width=2)
             if ok[b] and vw[b] and vg[b]:
                 draw.line([tuple(pg[b]), tuple(pw[b])], fill=(*WAY_COLOR, 180), width=2)
                 x, y = pw[b]
@@ -628,7 +655,8 @@ class ChaseVideo:
             draw.rectangle((u + 16, v - 27, u + 18 + 7 * len(name), v - 14), fill=(0, 0, 0, 150))
             draw.text((u + 18, v - 27), name, fill=(*color, 255))
         rows = [(UAV_COLOR, "Iris UAV: GPS + thermal camera"), (UGV_COLOR, "Nova Carter under canopy (ring: IMU+LiDAR estimate)"),
-                (WAY_COLOR, "waypoint sent by the drones"), (LINK_COLOR, "radio link")]
+                (WAY_COLOR, "fire goal sent by the drones"), (TRAIL_COLOR, "trail the drones scanned through the trees"),
+                (LINK_COLOR, "radio link")]
         draw.rectangle((10, h - 22 * len(rows) - 34, 400, h - 10), fill=(0, 0, 0, 150))
         draw.text((20, h - 22 * len(rows) - 28), f"t = {float(base._now()[0]):5.1f} s   burning cells: "
                   f"{int(base.fire.burning()[0].sum())}", fill=(255, 255, 255, 255))
@@ -685,6 +713,17 @@ def policy_runner(checkpoint: str, device: str):
     runner.agent.load(checkpoint)
     runner.agent.set_running_mode("eval")
     return runner
+
+
+def map_stats(base) -> dict:
+    ev = base.maps.team_evidence()[0]
+    occ, free = ev >= 3, ev <= -2
+    truth = classical.occupancy(base.trunks, TILE)[0]
+    near = classical.inflate(truth[None], 0.3)[0]
+    return dict(trees=int(base.trunks.shape[1]), map_known=float((occ | free).float().mean()),
+                map_trunk_cells_found=float((occ & truth).sum() / truth.sum().clamp(min=1)),
+                map_false_obstacles=float((occ & ~near).sum() / occ.sum().clamp(min=1)),
+                canopy_closed=float(base.canopy.float().mean()))
 
 
 def frame(base, planner) -> dict:
@@ -749,7 +788,8 @@ def main():
                    updates_per_step=base._updates, waypoints_received=base.waypoints,
                    lariad=bool(args.lariad_root and os.path.isdir(args.lariad_root)), wheel_cmd=float(base._diag[0] / max(base._diag[2], 1)),
                    wheel_vel=float(base._diag[1] / max(base._diag[2], 1)),
-                   ugv_z=base._ugv_p[0, :, 2].tolist(), ugv_up=base._ugv_up()[0].tolist())
+                   ugv_z=base._ugv_p[0, :, 2].tolist(), ugv_up=base._ugv_up()[0].tolist(),
+                   **map_stats(base))
     with open(os.path.join(args.out, f"pegasus_{args.method}.json"), "w") as fh:
         json.dump(metrics, fh, indent=2)
     data = {k: np.stack([f[k] for f in frames]) for k in frames[0] if k != "t"}
