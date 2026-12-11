@@ -51,9 +51,15 @@ case "${1:-}" in
     [ "${1:-}" = "all" ] && shift
     RUN="logs/results/$(date +%Y-%m-%d_%H-%M-%S)"
     mkdir -p "$RUN"
+    mkdir -p "$RUN/pegasus"
     T=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable train.slurm train "$@")
-    echo "Submitted train ${T%%;*}"
-    evaluate_chain "$RUN" "${T%%;*}"
+    read -r -a PEG <<< "${PEGASUS_ARGS:-}"
+    P=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN/pegasus" --parsable pegasus.slurm classical "${PEG[@]}")
+    echo "Submitted 2 jobs, running side by side:"
+    echo "  ${T%%;*}  MAPPO policy training (Isaac Lab)"
+    echo "  ${P%%;*}  all 8 classical methods in one Pegasus job (${PARALLEL:-4} Isaac Sim processes at a time)"
+    echo "Results in $RUN. When training is done, add the policy to the same table with:"
+    echo "  ./train.sh pegasus $RUN policy"
     ;;
   pegasus)
     shift
@@ -63,7 +69,7 @@ case "${1:-}" in
     case "${1:-}" in all|classical|policy|apf*|harmonic*|dijkstra*|dwa*|prm*|boids*|consensus*) WHAT="$1"; shift ;; esac
     mkdir -p "$RUN"
     ID=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable pegasus.slurm "$WHAT" "$@")
-    echo "Submitted one Pegasus job ${ID%%;*} ($WHAT, ${PARALLEL:-3} methods at a time); results in $RUN"
+    echo "Submitted one Pegasus job ${ID%%;*} ($WHAT, ${PARALLEL:-4} methods at a time); results in $RUN"
     ;;
   train)
     shift

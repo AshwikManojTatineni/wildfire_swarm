@@ -15,7 +15,7 @@ set -euo pipefail
 
 WHAT="${1:-dijkstra}"
 [ "$#" -gt 0 ] && shift
-PARALLEL="${PARALLEL:-3}"
+PARALLEL="${PARALLEL:-4}"
 CLASSICAL="apf harmonic dijkstra dijkstra_rvo dwa prm boids consensus"
 WORK="/scratch/$USER/ncr_work"
 SIF_IMAGE="$WORK/isaac_pegasus62.sif"

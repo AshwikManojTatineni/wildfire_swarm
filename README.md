@@ -231,14 +231,21 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ./install.sh render   # once: both containers + robot models to /scratch/$USER/ncr_work (CPU job)
 ./train.sh smoke      # ~10 min: random actions, checks the robots and forest load
 ./train.sh preview    # see the terrain before training: random actions, rendered on an L40S
-./train.sh            # train, compare with the classical methods, record and render: chained jobs
+./train.sh            # two jobs side by side: MAPPO training, and all 8 classical methods in Pegasus
+./train.sh pegasus logs/results/<date> policy   # after training: the policy, added to the same table
+./train.sh resume logs/results/<date>           # optional: Isaac Lab comparison, render and graphs
 ```
 
-`./train.sh` submits training, then up to three evaluation jobs (they run even if training hits its
-time cap, using the newest checkpoint), then the L40S render, then a CPU job that draws the graphs and
-videos. Each evaluation job records the policy once, then compares methods until 95 min have passed,
-saving each method as it finishes; the next job carries on with the rest, and a job with nothing left
-exits at once. Everything lands in one folder:
+`./train.sh` submits exactly two jobs, which run at the same time: MAPPO training in Isaac Lab, and one
+L40S Pegasus job that runs all eight classical planners (four Isaac Sim processes at a time) and writes
+`pegasus/pegasus_comparison.md`, `.csv` and `.png`. When training is done, `./train.sh pegasus <run>
+policy` runs the trained policy in Pegasus on the same forest, fires and start, and rebuilds the table
+and chart with it. `PEGASUS_ARGS="--video" ./train.sh` adds a chase video for each classical method.
+
+`./train.sh resume <run>` adds the Isaac Lab comparison over 16 forests: up to three evaluation jobs
+(each records the policy once, then compares methods until 95 min have passed, saving each method as it
+finishes; the next job carries on with the rest), the L40S render, and a CPU job that draws the graphs
+and videos. Everything lands in one folder:
 
 ```
 logs/results/<date>/
@@ -251,7 +258,7 @@ logs/results/<date>/
 │   ├── <method>.mp4      # one map video per method (policy and each classical planner)
 │   └── replays/          # their recordings
 ├── convergence/          # convergence.csv, return / spots curves, TensorBoard events
-└── pegasus/              # `./train.sh pegasus <this folder>`: the same comparison in Pegasus (see below)
+└── pegasus/              # the Pegasus comparison: classical methods from `./train.sh`, policy added later
 ```
 
 Copy it to your laptop with:
@@ -263,7 +270,6 @@ scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/results/<date> .
 `swarm.mp4` replays the newest checkpoint in forest 0 with the fire, flames and smoke rebuilt from the
 recording; the robots move exactly as the policy drove them in training's simulator.
 `./train.sh train` trains only; `./train.sh evaluate` and `./train.sh render` run the later steps alone.
-The Pegasus comparison is a separate single job; submit it when the Isaac Lab chain is done.
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 
@@ -297,11 +303,11 @@ sbatch pegasus.slurm policy                      # newest best_agent.pt under lo
 ./train.sh pegasus                               # one job: policy (if trained) + all eight classical planners
 ./train.sh pegasus classical                     # one job: the eight classical planners only
 ./train.sh pegasus logs/results/<date> --video   # into a training run's folder, with chase videos
-PARALLEL=2 ./train.sh pegasus                    # fewer Isaac Sim processes at once
+PARALLEL=8 ./train.sh pegasus classical          # all eight at once (PARALLEL=2 if the GPU runs short)
 ```
 
 `./train.sh pegasus` submits a single L40S job (2 h limit). It runs every method in its own Isaac Sim
-process, three at a time on the one GPU (`PARALLEL`, default 3; one process leaves most of the GPU
+process, four at a time on the one GPU (`PARALLEL`, default 4; one process leaves most of the GPU
 idle), each on the same forest, fires and start (`SEED`, default 0). A method that crashes does not
 stop the others. Each method's console output goes to `log_<method>.txt`, and GPU use every 30 s to
 `logs/gpu_<job>.csv`. A comma list (`dijkstra,dwa,prm`) runs just those. When all are done,
