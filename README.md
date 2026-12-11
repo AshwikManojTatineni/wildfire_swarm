@@ -195,7 +195,17 @@ wildfire_swarm/
   as 0.45 m obstacles, so two Carters meeting in a gap take different gaps instead of pushing. If a
   Carter that is more than 2 m from its goal moves less than 0.3 m in 3 s, it marks the spot 0.6 m
   ahead of it as blocked for 10 s and replans at once, so it backs off a blockage its sensors missed
-  (a low rock, a teammate). Trails are off in training. The UAVs run the monitoring rule above. The methods differ in how the ground robots move to their target:
+  (a low rock, a teammate), backing up 0.6 m first unless its map shows something behind it (then
+  it turns in place). The Carter itself also watches its own progress: if it has a drone goal more
+  than 2.5 m away and its pose estimate moves less than 0.3 m in 3 s, it writes the cells 0.6 m ahead
+  of it into its map as an obstacle (the wheels turn but it does not move), and broadcasts a help
+  call with its position over the radio until it moves again. The nearest Iris that hears the call
+  flies over the Carter (one helper at a time, the others keep monitoring). Its thermal scan maps the
+  canopy gaps and trunks around the Carter, and its next trail for that Carter is planned on a map
+  that now includes the blockage, so the trail leads round it. While an Iris is within 3 m and the
+  Carter is under a canopy gap, the Iris sees the Carter's warm body in its thermal image and sends a
+  GPS-referenced position (0.3 m noise, blended in at 5 % per update), which pulls a drifted pose
+  estimate back. Trails are off in training. The UAVs run the monitoring rule above. The methods differ in how the ground robots move to their target:
 
   | Method | Family |
   | --- | --- |

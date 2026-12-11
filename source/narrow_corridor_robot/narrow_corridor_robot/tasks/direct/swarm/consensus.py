@@ -32,6 +32,8 @@ class ConsensusMaps:
         self.pose_t = torch.full((num_envs, robots, goals), -1.0, device=device)
         self.trail = torch.zeros(num_envs, robots, goals, max(trail, 1), 2, device=device)
         self.trail_t = torch.full((num_envs, robots, goals), -1.0, device=device)
+        self.help = torch.zeros(num_envs, robots, goals, 2, device=device)
+        self.help_t = torch.full((num_envs, robots, goals), -1.0, device=device)
         self.dirty = False
 
     def reset(self, env_ids: torch.Tensor) -> None:
@@ -50,6 +52,8 @@ class ConsensusMaps:
         self.pose_t[env_ids] = -1.0
         self.trail[env_ids] = 0.0
         self.trail_t[env_ids] = -1.0
+        self.help[env_ids] = 0.0
+        self.help_t[env_ids] = -1.0
         self.dirty = True
 
     def reset_poses(self, env_ids: torch.Tensor, xy: torch.Tensor) -> None:
@@ -81,6 +85,18 @@ class ConsensusMaps:
         g = torch.arange(xy.shape[1], device=xy.device)
         self.pose[:, first + g, g] = xy
         self.pose_t[:, first + g, g] = now[:, None]
+
+    def post_help(self, first: int, xy: torch.Tensor, stuck: torch.Tensor, now: torch.Tensor) -> None:
+        g = torch.arange(xy.shape[1], device=xy.device)
+        self.help[:, first + g, g] = torch.where(stuck.unsqueeze(-1), xy, self.help[:, first + g, g])
+        self.help_t[:, first + g, g] = torch.where(stuck, now[:, None], self.help_t[:, first + g, g])
+
+    def help_calls(self, robots: slice, now: torch.Tensor, ttl: float) -> tuple[torch.Tensor, torch.Tensor]:
+        stamp = self.help_t[:, robots]
+        newest = stamp.argmax(dim=1, keepdim=True)
+        xy = self.help[:, robots].gather(1, newest[..., None].expand(-1, -1, -1, 2)).squeeze(1)
+        t = stamp.gather(1, newest).squeeze(1)
+        return xy, (t >= 0) & (now[:, None] - t < ttl)
 
     def post_trails(self, robot: int, pts: torch.Tensor, valid: torch.Tensor, now: torch.Tensor) -> None:
         stamp = torch.where(valid, now[:, None].expand_as(valid), torch.full_like(self.trail_t[:, robot], -1.0))
@@ -141,7 +157,7 @@ class ConsensusMaps:
             goal_t = torch.where(take, self.goal_t[:, j:j + 1], goal_t)
             goal = torch.where(take.unsqueeze(-1), self.goal[:, j:j + 1], goal)
         self.goal, self.goal_t = goal, goal_t
-        for name in ("pose", "trail"):
+        for name in ("pose", "trail", "help"):
             value, stamp = getattr(self, name), getattr(self, f"{name}_t")
             new_v, new_t = value.clone(), stamp.clone()
             for j in range(self.R):

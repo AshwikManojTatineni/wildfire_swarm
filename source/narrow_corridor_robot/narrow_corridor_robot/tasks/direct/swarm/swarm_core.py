@@ -60,6 +60,8 @@ class SwarmCore:
         self.maps = ConsensusMaps(E, ROBOTS, n, TILE, cfg.occ_cell, dev, goals=NUM_UGV, trail=classical.TRAIL_LEN)
         self.canopy = None
         self._trail_tick = -1
+        self.stuck = mission.StuckWatch(E, NUM_UGV, dev, cfg.stuck_move, cfg.stuck_hold)
+        self.stuck_count = torch.zeros(E, device=dev)
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.unmapped_smoke = torch.zeros_like(self.fire.intensity)
         self.exposed = torch.zeros_like(self.fire.intensity)
@@ -317,6 +319,8 @@ class SwarmCore:
         if c.ugv_gps:
             self.loc.gps(ugv[..., :2], self.step_dt)
         self.loc.match(m.occ_of(slice(NUM_UAV, None)), rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, TILE)
+        seen = mission.overhead(uav[..., :2], ugv[..., :2], self.canopy, TILE, c.assist_radius)
+        self.loc.fix(ugv[..., :2], seen, 0.6 * c.uav_gps_sigma, c.assist_gain)
         est = self._ugv_est()
         angles = torch.stack([self._lidar_angles(i, low.shape[-1]) for i in range(NUM_UGV)], dim=1)
         hit, hit_ok, free, free_ok = mission.lidar_evidence(est, low, angles, solid, c.lidar_range, m.occ_cell,
@@ -326,7 +330,16 @@ class SwarmCore:
             m.observe(NUM_UAV + i, free[:, i], free_ok[:, i], c.lidar_free_w, now)
             m.observe(NUM_UAV + i, est[:, i:i + 1], body, c.lidar_free_w, now)
             m.observe(NUM_UAV + i, hit[:, i], hit_ok[:, i], c.lidar_hit_w, now)
+        goal, goal_ok, _ = m.own_goals(NUM_UAV, now, c.goal_ttl)
+        active = goal_ok & ((goal - est).norm(dim=-1) > 2.5)
+        new = self.stuck.update(est, active, self.step_dt)
+        self.stuck_count += new.sum(1).float()
+        if new.any():
+            spot = mission.ahead_disc(est, self._ugv_yaw(), c.stuck_ahead, c.stuck_radius, m.occ_cell)
+            for i in range(NUM_UGV):
+                m.observe(NUM_UAV + i, spot[:, i], new[:, i:i + 1].expand(-1, spot.shape[2]), c.lidar_hit_w, now)
         m.post_poses(NUM_UAV, est, now)
+        m.post_help(NUM_UAV, est, self.stuck.calling, now)
         xy = torch.cat([self._uav_est(), est], dim=1)
         flat, valid = mission.cells_around(xy, self._here, self.fire.n, self.fire.cell_m, TILE)
         sensed = mission.sample_field(self.smoke, xy, TILE).clamp(min=0)
@@ -448,6 +461,8 @@ class SwarmCore:
         self.map_heat[env_ids] = 0.0
         self.maps.reset(env_ids)
         self.maps.reset_poses(env_ids, ugv_xy)
+        self.stuck.reset(env_ids, ugv_xy)
+        self.stuck_count[env_ids] = 0.0
         self._trail_tick = -1
         self.smoke[env_ids] = 0.0
         self.unmapped_smoke[env_ids] = 0.0
@@ -511,13 +526,14 @@ class SwarmCore:
         priority = mission.spread_priority(heat, self.known_ever, self.ones, HOT, self.exposed)
         goal, ok, _ = self.maps.own_goals(nu, now, self.cfg.goal_ttl)
         trail, trail_ok = self.maps.own_trails(nu, now, self.cfg.trail_ttl)
+        calls, calls_ok = self.maps.help_calls(air, now, self.cfg.help_ttl)
         return classical.Team(self.loc.xy, self._ugv_yaw(), self._ugv_vel()[..., :2], uav[..., :2], heat, priority,
                               self.cover, self.fire.centers, self.maps.fused_occ(amr), TILE,
                               mission.smoke_sense(self.smoke, uav[..., :2], TILE), self.wind, goal, ok,
                               self.maps.fused("heat", air), self.maps.age("heat", now, air),
                               mission.spot_risk(self.maps.fused("heat", air), self.wind, TILE,
                                                 self.cfg.fire_spot_dist),
-                              self.maps.fused_free(amr), trail, trail_ok)
+                              self.maps.fused_free(amr), trail, trail_ok, calls, calls_ok)
 
     def map_frame(self, k: int = 0, planner=None) -> dict:
         import numpy as np
@@ -525,6 +541,8 @@ class SwarmCore:
         goal, ok, _ = self.maps.own_goals(NUM_UAV, self._now(), self.cfg.goal_ttl)
         trail, trail_ok = self.maps.own_trails(NUM_UAV, self._now(), self.cfg.trail_ttl)
         ev = self.maps.team_evidence()[k]
+        layers = mission.map_layers(ev, self.maps.team_evidence(slice(NUM_UAV, None))[k])
+        calls, calls_ok = self.maps.help_calls(slice(0, NUM_UAV), self._now(), self.cfg.help_ttl)
         uav_goal = getattr(planner, "uav_goal", None)
         return {
             "ugv_est": self.loc.xy[k].cpu().numpy(),
@@ -540,7 +558,8 @@ class SwarmCore:
             "cover": self.cover[k].cpu().numpy(),
             "smoke": torch.log1p(self.smoke[k]).div(3.0).clamp(0, 1).cpu().numpy().astype(np.float16),
             "occ": (ev >= 3).cpu().numpy(),
-            "map": (ev.clamp(-1, 1) * ((ev >= 3) | (ev <= -2))).to(torch.int8).cpu().numpy(),
+            "map": layers.cpu().numpy(),
+            "ugv_help": calls_ok[k].cpu().numpy(),
             "ugv_trail": trail[k].cpu().numpy().astype(np.float32),
             "ugv_trail_ok": trail_ok[k].cpu().numpy(),
             "links": self.maps.links[k].cpu().numpy(),

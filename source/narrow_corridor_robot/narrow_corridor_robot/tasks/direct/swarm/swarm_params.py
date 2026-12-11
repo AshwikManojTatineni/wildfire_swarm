@@ -97,6 +97,13 @@ class SwarmParams:
     canopy_closed = 0.55
     trail_period = 1.0
     trail_ttl = 3.0
+    stuck_move = 0.3
+    stuck_hold = 3.0
+    stuck_ahead = 0.6
+    stuck_radius = 0.3
+    help_ttl = 4.0
+    assist_radius = 3.0
+    assist_gain = 0.05
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
     comm_range_ground = 10.0

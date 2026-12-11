@@ -217,3 +217,47 @@ def spot_risk(heat: torch.Tensor, wind: torch.Tensor, size: float, spot_dist: fl
         src = F.grid_sample(hot, grid, mode="bilinear", padding_mode="zeros", align_corners=True).squeeze(1)
         risk = torch.maximum(risk, src / k)
     return torch.where(heat > thr, torch.zeros_like(risk), risk)
+
+
+def map_layers(team: torch.Tensor, ground: torch.Tensor, occ_at: int = 3, free_at: int = -2) -> torch.Tensor:
+    out = torch.zeros(team.shape, dtype=torch.int8, device=team.device)
+    out = torch.where(team <= free_at, torch.where(ground <= -1, -1, -2).to(torch.int8), out)
+    return torch.where(team >= occ_at, torch.where(ground >= occ_at, 1, 2).to(torch.int8), out)
+
+
+class StuckWatch:
+    def __init__(self, num_envs: int, robots: int, device, move: float = 0.3, hold: float = 3.0):
+        self.move, self.hold = move, hold
+        self.anchor = torch.zeros(num_envs, robots, 2, device=device)
+        self.still = torch.zeros(num_envs, robots, device=device)
+        self.calling = torch.zeros(num_envs, robots, dtype=torch.bool, device=device)
+
+    def reset(self, env_ids: torch.Tensor, xy: torch.Tensor) -> None:
+        self.anchor[env_ids] = xy
+        self.still[env_ids] = 0.0
+        self.calling[env_ids] = False
+
+    def update(self, xy: torch.Tensor, active: torch.Tensor, dt: float) -> torch.Tensor:
+        moved = (xy - self.anchor).norm(dim=-1) > self.move
+        self.anchor = torch.where((moved | ~active).unsqueeze(-1), xy, self.anchor)
+        self.still = torch.where(moved | ~active, torch.zeros_like(self.still), self.still + dt)
+        new = self.still >= self.hold
+        self.still = torch.where(new, torch.zeros_like(self.still), self.still)
+        self.calling = (self.calling | new) & ~moved & active
+        return new
+
+
+def ahead_disc(xy: torch.Tensor, yaw: torch.Tensor, dist: float, radius: float, cell: float) -> torch.Tensor:
+    k = torch.arange(-radius, radius + 1e-6, cell, device=xy.device)
+    off = torch.stack(torch.meshgrid(k, k, indexing="ij"), dim=-1).view(-1, 2)
+    off = off[off.norm(dim=-1) <= radius + 1e-6]
+    centre = xy + dist * torch.stack([torch.cos(yaw), torch.sin(yaw)], dim=-1)
+    return centre.unsqueeze(-2) + off
+
+
+def overhead(uav_xy: torch.Tensor, ugv_xy: torch.Tensor, canopy: torch.Tensor | None, size: float,
+             radius: float) -> torch.Tensor:
+    close = ((ugv_xy[:, :, None] - uav_xy[:, None]).norm(dim=-1) < radius).any(-1)
+    if canopy is None:
+        return close
+    return close & ~grid_value(canopy, ugv_xy, size)

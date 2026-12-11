@@ -277,3 +277,45 @@ def test_amrs_learn_fire_only_from_drone_thermal():
     sim.maps.reset(torch.arange(1))
     sim._sense()
     assert sim.maps.heat[0, sim.nu:].max() == 0.0
+
+
+def test_a_carter_that_cannot_move_calls_for_help_and_the_nearest_iris_answers():
+    watch = mission.StuckWatch(1, 2, "cpu", 0.3, 3.0)
+    xy = torch.tensor([[[0.0, 0.0], [5.0, 0.0]]])
+    active = torch.tensor([[True, True]])
+    new = torch.zeros(1, 2, dtype=torch.bool)
+    for k in range(31):
+        moving = xy.clone()
+        moving[0, 1, 0] += 0.05 * k
+        new |= watch.update(moving, active, 0.1)
+    assert new[0, 0] and not new[0, 1] and watch.calling[0, 0] and not watch.calling[0, 1]
+    m = consensus.ConsensusMaps(1, 5, 20, 20.0, 0.25, "cpu", goals=2)
+    now = torch.tensor([3.0])
+    m.post_help(3, xy, watch.calling, now)
+    m.connect(torch.tensor([[[0.0, 0.0], [9.0, 0.0], [-9.0, 0.0], [0.0, 0.0], [5.0, 0.0]]]),
+              torch.full((5, 5), 30.0), torch.zeros(1, 5, 5, dtype=torch.bool))
+    m.exchange()
+    calls, ok = m.help_calls(slice(0, 3), now, 4.0)
+    assert ok[0, 0] and not ok[0, 1]
+    goal, busy = classical.help_goals(torch.tensor([[[8.0, 0.0], [1.0, 1.0], [-8.0, 0.0]]]), calls, ok)
+    assert busy[0].tolist() == [False, True, False] and (goal[0, 1] - xy[0, 0]).norm() < 1e-6
+
+
+def test_iris_overhead_fixes_a_drifted_carter_only_through_a_canopy_gap():
+    canopy = torch.zeros(1, 20, 20, dtype=torch.bool)
+    canopy[0, 15, 10] = True
+    true = torch.tensor([[[0.5, 0.5], [5.5, 0.5]]])
+    seen = mission.overhead(torch.tensor([[[0.0, 0.0], [5.0, 0.0]]]), true, canopy, 20.0, 3.0)
+    assert seen[0].tolist() == [True, False]
+    loc = localize.Localizer(1, 2, "cpu")
+    loc.xy = true + torch.tensor([[[2.0, 0.0], [2.0, 0.0]]])
+    for _ in range(100):
+        loc.fix(true, seen, 0.3, 0.05)
+    err = (loc.xy - true).norm(dim=-1)[0]
+    assert err[0] < 0.4 and err[1] > 1.9
+
+
+def test_map_keeps_lidar_and_aerial_features_apart():
+    team = torch.tensor([[5, 3, -3, -2, 0]])
+    ground = torch.tensor([[3, 0, -2, 0, 0]])
+    assert mission.map_layers(team, ground).tolist() == [[1, 2, -1, -2, 0]]

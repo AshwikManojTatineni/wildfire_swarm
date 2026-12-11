@@ -723,7 +723,9 @@ def map_stats(base) -> dict:
     return dict(trees=int(base.trunks.shape[1]), map_known=float((occ | free).float().mean()),
                 map_trunk_cells_found=float((occ & truth).sum() / truth.sum().clamp(min=1)),
                 map_false_obstacles=float((occ & ~near).sum() / occ.sum().clamp(min=1)),
-                canopy_closed=float(base.canopy.float().mean()))
+                canopy_closed=float(base.canopy.float().mean()), stuck_calls=float(base.stuck_count[0]),
+                map_tree_tops_from_air=int((ev >= 3).logical_and(
+                    base.maps.team_evidence(slice(NUM_UAV, None))[0] < 3).sum()))
 
 
 def frame(base, planner) -> dict:

@@ -53,5 +53,9 @@ class Localizer:
         self.xy = torch.where(move.unsqueeze(-1), self.xy + shift, self.xy)
         return move
 
+    def fix(self, true_xy: torch.Tensor, seen: torch.Tensor, sigma: float, gain: float) -> None:
+        reading = true_xy + sigma * self._noise(*true_xy.shape)
+        self.xy = torch.where(seen.unsqueeze(-1), self.xy + gain * (reading - self.xy), self.xy)
+
     def error(self, true_xy: torch.Tensor) -> torch.Tensor:
         return (self.xy - true_xy).norm(dim=-1).mean(dim=1)

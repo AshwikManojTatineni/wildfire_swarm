@@ -126,6 +126,8 @@ class KinematicSwarm:
         self.maps.reset(torch.arange(E, device=dev))
         self.maps.reset_poses(torch.arange(E, device=dev), self.ugv_xy)
         self.trail_tick = -1
+        self.stuck = mission.StuckWatch(E, self.ng, dev, CFG["stuck_move"], CFG["stuck_hold"])
+        self.stuck_events = torch.zeros(E, device=dev)
         self.trail = torch.zeros(E, self.ng, classical.TRAIL_LEN, 2, device=dev)
         self.trail_ok = torch.zeros(E, self.ng, dtype=torch.bool, device=dev)
         self.map_heat = torch.zeros_like(self.fire.intensity)
@@ -188,6 +190,8 @@ class KinematicSwarm:
             if CFG["ugv_gps"]:
                 self.loc.gps(self.ugv_xy, self.dt)
             self.loc.match(m.occ_of(slice(self.nu, None)), rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, tile)
+            seen = mission.overhead(self.uav_xy, self.ugv_xy, self.canopy, tile, CFG["assist_radius"])
+            self.loc.fix(self.ugv_xy, seen, 0.6 * CFG["uav_gps_sigma"], CFG["assist_gain"])
         est = self.loc.xy
         self.loc_err += self.loc.error(self.ugv_xy) * self.dt
         hit, hit_ok, free, free_ok = mission.lidar_evidence(est, rng, ang, ok, self.c["lidar_range"], m.occ_cell,
@@ -197,7 +201,16 @@ class KinematicSwarm:
             m.observe(self.nu + i, free[:, i], free_ok[:, i], CFG["lidar_free_w"], now)
             m.observe(self.nu + i, est[:, i:i + 1], body, CFG["lidar_free_w"], now)
             m.observe(self.nu + i, hit[:, i], hit_ok[:, i], CFG["lidar_hit_w"], now)
+        goal, goal_ok, _ = m.own_goals(self.nu, now, self.c["goal_ttl"])
+        active = goal_ok & ((goal - est).norm(dim=-1) > 2.5)
+        new = self.stuck.update(est, active, self.dt)
+        self.stuck_events += new.sum(1).float()
+        if new.any():
+            spot = mission.ahead_disc(est, self.ugv_yaw, CFG["stuck_ahead"], CFG["stuck_radius"], m.occ_cell)
+            for i in range(self.ng):
+                m.observe(self.nu + i, spot[:, i], new[:, i:i + 1].expand(-1, spot.shape[2]), CFG["lidar_hit_w"], now)
         m.post_poses(self.nu, est, now)
+        m.post_help(self.nu, est, self.stuck.calling, now)
         xy = torch.cat([self.uav_xy, est], dim=1)
         flat, valid = mission.cells_around(xy, self.here, n, 1.0, tile)
         sensed = mission.sample_field(self.smoke, xy, tile).clamp(min=0)
@@ -225,6 +238,7 @@ class KinematicSwarm:
                                           fire=m.heat[:, i] > HOT)
             m.post_trails(i, pts, fresh & reach, now)
         self.trail, self.trail_ok = m.own_trails(self.nu, now, CFG["trail_ttl"])
+        self.help, self.help_ok = m.help_calls(slice(0, self.nu), now, CFG["help_ttl"])
 
     def team(self):
         now = torch.full((self.E,), self.t, device=self.device)
@@ -236,7 +250,8 @@ class KinematicSwarm:
                               self.goal if self.use_goals else None, self.goal_ok if self.use_goals else None,
                               self.maps.fused("heat", uav), self.maps.age("heat", now, uav), None,
                               self.maps.fused_free(amr), self.trail if self.use_goals else None,
-                              self.trail_ok if self.use_goals else None)
+                              self.trail_ok if self.use_goals else None,
+                              self.help if self.use_goals else None, self.help_ok if self.use_goals else None)
 
     def step(self, ugv_act, uav_act):
         dt, c = self.dt, self.c
@@ -284,7 +299,8 @@ class KinematicSwarm:
 
     def _map(self, k):
         ev = self.maps.team_evidence()[k]
-        return (ev.clamp(-1, 1) * ((ev >= consensus.OCC_AT) | (ev <= consensus.FREE_AT))).to(torch.int8).numpy()
+        return mission.map_layers(ev, self.maps.team_evidence(slice(self.nu, None))[k], consensus.OCC_AT,
+                                  consensus.FREE_AT).numpy()
 
     def frame(self, k=0, planner=None):
         uav_goal = getattr(planner, "uav_goal", None)
@@ -305,6 +321,7 @@ class KinematicSwarm:
             "map": self._map(k),
             "ugv_trail": self.trail[k].numpy().astype(np.float32),
             "ugv_trail_ok": self.trail_ok[k].numpy().copy(),
+            "ugv_help": self.help_ok[k].numpy().copy(),
             "links": self.maps.links[k].numpy().copy(),
         }
 

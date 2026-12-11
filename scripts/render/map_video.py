@@ -123,7 +123,7 @@ def render(replay, out, title="", replan=6, encode=True):
     nu, ng = uav.shape[1], ugv.shape[1]
     frames = len(ugv)
     has = {k: k in rp.files for k in ("cost", "smoke", "known", "cover", "dose", "flux", "svc_t", "svc_ms", "t",
-                                      "occ", "links", "ugv_goal", "uav_goal", "ugv_est", "map", "ugv_trail")}
+                                      "occ", "links", "ugv_goal", "uav_goal", "ugv_est", "map", "ugv_trail", "ugv_help")}
     planner = Planner(trees, size)
 
     g = np.linspace(-size / 2, size / 2, 160)
@@ -213,8 +213,10 @@ def render(replay, out, title="", replan=6, encode=True):
         if has["map"]:
             team = rp["map"][k]
             rgba = np.zeros((*team.shape, 4), np.uint8)
-            rgba[team < 0] = (176, 160, 120, 210)
-            rgba[team > 0] = (25, 12, 4, 255)
+            rgba[team == -1] = (176, 160, 120, 210)
+            rgba[team == -2] = (120, 150, 105, 190)
+            rgba[team == 1] = (25, 12, 4, 255)
+            rgba[team == 2] = (20, 70, 30, 255)
             layer = Image.fromarray(np.transpose(rgba, (1, 0, 2))[::-1].copy()).resize((MAP, MAP), Image.NEAREST)
             img.alpha_composite(layer, (0, 0))
             img.alpha_composite(ref, (0, 0))
@@ -295,6 +297,9 @@ def render(replay, out, title="", replan=6, encode=True):
                 eu, ev = to_px(rp["ugv_est"][k][i])
                 d.line([(u, v), (eu, ev)], fill=(255, 255, 255, 160), width=1)
                 d.ellipse((eu - 4, ev - 4, eu + 4, ev + 4), outline=(255, 255, 255, 220), width=1)
+            if has["ugv_help"] and rp["ugv_help"][k][i]:
+                d.ellipse((u - 13, v - 13, u + 13, v + 13), outline=(255, 90, 60, 255), width=3)
+                d.text((u - 4, v - 30), "!", font=big, fill=(255, 90, 60, 255))
             d.ellipse((u - 7, v - 7, u + 7, v + 7), fill=(*UGV_COLOR, 255), outline=(0, 0, 0, 255), width=2)
             d.text((u + 8, v + 4), f"A{i}", font=small, fill=(255, 255, 255, 255))
         for i in range(nu):
@@ -317,7 +322,8 @@ def render(replay, out, title="", replan=6, encode=True):
         ]
         if has["map"]:
             team = rp["map"][k]
-            lines.append(f"team map: {100.0 * (team != 0).mean():4.1f} % mapped, {int((team > 0).sum())} obstacle cells")
+            lines.append(f"team map: {100.0 * (team != 0).mean():4.1f} % mapped, {int((team == 1).sum())} LiDAR "
+                         f"obstacle cells, {int((team == 2).sum())} seen only from the air")
         if has["svc_t"]:
             lag = t - float(rp["svc_t"][k]) if rp["svc_t"][k] >= 0 else float("nan")
             lines.append(f"fire service: {float(rp['svc_ms'][k]):4.1f} ms per update, answer lag {lag:4.2f} s")
@@ -339,7 +345,9 @@ def render(replay, out, title="", replan=6, encode=True):
                    font=small, fill=(*UGV_COLOR, 255))
         y += 34
         notes = [
-            "tan: ground the team has seen free   black: obstacles seen   dark: still unknown",
+            "tan: free by Carter LiDAR   sage: free seen only from the air   dark: still unknown",
+            "black: obstacle by Carter LiDAR   dark green: tree top seen only by Iris thermal",
+            "red ring + !: Carter stuck and calling for help (nearest Iris flies over it)",
             "faint rings: true trunks (not given to the robots)",
         ] if has["map"] else []
         notes += [

@@ -18,6 +18,8 @@ STUCK_STEPS = 30
 STUCK_MOVE = 0.3
 BLOCK_R = 0.4
 BLOCK_STEPS = 100
+BACK_STEPS = 8
+BACK_SPEED = 0.4
 K_TARGETS = 8
 MONITOR_AGE = 20.0
 EDGE = 2.0
@@ -68,6 +70,8 @@ class Team:
     free: torch.Tensor | None = None
     trail: torch.Tensor | None = None
     trail_ok: torch.Tensor | None = None
+    help: torch.Tensor | None = None
+    help_ok: torch.Tensor | None = None
 
 
 @dataclass
@@ -426,6 +430,27 @@ def uav_goals(team: Team, previous: torch.Tensor | None = None, spacing: float =
     return goals
 
 
+def help_goals(uav_xy: torch.Tensor, help: torch.Tensor | None, ok: torch.Tensor | None,
+               helpers: int = 1) -> tuple[torch.Tensor, torch.Tensor]:
+    goal = uav_xy.clone()
+    busy = torch.zeros(uav_xy.shape[:2], dtype=torch.bool, device=uav_xy.device)
+    if help is None or ok is None:
+        return goal, busy
+    e, u = uav_xy.shape[:2]
+    rows = torch.arange(e, device=uav_xy.device)
+    d = (uav_xy[:, :, None] - help[:, None]).norm(dim=-1)
+    open_ = ok.clone()
+    for _ in range(min(helpers, u)):
+        cost = torch.where(~busy[..., None] & open_[:, None], d, torch.full_like(d, float("inf")))
+        best, flat = cost.flatten(1).min(dim=1)
+        go = torch.isfinite(best)
+        i, j = flat // help.shape[1], flat % help.shape[1]
+        goal[rows[go], i[go]] = help[rows[go], j[go]]
+        busy[rows[go], i[go]] = True
+        open_[rows[go], j[go]] = False
+    return goal, busy
+
+
 def smoke_goal(team: Team, smell: float = 0.05, slope: float = 0.02, step: float = 4.0, radius: float = 4.0):
     level, grad = team.uav_smoke[..., 0], team.uav_smoke[..., 1:]
     climb = grad / grad.norm(dim=-1, keepdim=True).clamp(min=1e-6)
@@ -471,6 +496,7 @@ class Planner:
         self.anchor = None
         self.still = None
         self.block = None
+        self.back = None
         self.stuck_events = 0
         self.assign = None
         self.nodes = None
@@ -510,6 +536,16 @@ class Planner:
         self.uav_goal = self._uav_plan(team)
         uav = uav_velocity(team, self.lim, goals=self.uav_goal) / self.lim.uav_speed
         ugv = self._fence_ugv(team, ugv)
+        head = torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
+        behind = cell_of(team.ugv_xy - 0.6 * head, self.m, self.tile)
+        wall = grid_lookup(self.sensed[:, None].expand(-1, behind.shape[1], -1, -1), behind[..., None, :])
+        wall = wall.squeeze(-1).bool()
+        reverse = torch.stack([torch.where(wall, torch.zeros_like(wall, dtype=ugv.dtype),
+                                           torch.full_like(wall, -BACK_SPEED, dtype=ugv.dtype)),
+                               torch.where(wall, torch.ones_like(wall, dtype=ugv.dtype),
+                                           torch.zeros_like(wall, dtype=ugv.dtype))], dim=-1)
+        ugv = torch.where((self.back > 0).unsqueeze(-1), reverse, ugv)
+        self.back = (self.back - 1).clamp(min=0)
         return ugv.clamp(-1, 1), uav.clamp(-1, 1)
 
     def _uav_plan(self, team: Team) -> torch.Tensor:
@@ -522,7 +558,9 @@ class Planner:
         arrived = (self.seek_goal - team.uav_xy).norm(dim=-1) < 1.0
         self.seek_left = torch.where(arrived & ~seek, torch.zeros_like(self.seek_left), self.seek_left)
         sweep = uav_goals(team, self.uav_goal)
-        return torch.where((self.seek_left > 0).unsqueeze(-1), self.seek_goal, sweep)
+        goal = torch.where((self.seek_left > 0).unsqueeze(-1), self.seek_goal, sweep)
+        assist, busy = help_goals(team.uav_xy, team.help, team.help_ok)
+        return torch.where(busy.unsqueeze(-1), assist, goal)
 
     def _fence_ugv(self, team: Team, ugv: torch.Tensor) -> torch.Tensor:
         heading = torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
@@ -579,6 +617,7 @@ class Planner:
             self.anchor = xy.clone()
             self.still = torch.zeros(xy.shape[:2], dtype=torch.long, device=xy.device)
             self.block = torch.zeros(*xy.shape[:2], self.m, self.m, dtype=torch.long, device=xy.device)
+            self.back = torch.zeros(xy.shape[:2], dtype=torch.long, device=xy.device)
             return torch.zeros((), dtype=torch.bool, device=xy.device)
         self.block = (self.block - 1).clamp(min=0)
         moved = (xy - self.anchor).norm(dim=-1) > STUCK_MOVE
@@ -592,6 +631,7 @@ class Planner:
             self.block = torch.where(stuck[..., None, None] & disc, torch.full_like(self.block, BLOCK_STEPS),
                                      self.block)
             self.still = torch.where(stuck, torch.zeros_like(self.still), self.still)
+            self.back = torch.where(stuck, torch.full_like(self.back, BACK_STEPS), self.back)
             self.stuck_events += int(stuck.sum())
         return stuck.any()
 
