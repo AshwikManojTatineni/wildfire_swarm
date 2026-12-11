@@ -20,6 +20,9 @@ __all__ = ["SwarmEnv", "ROBOTS", "HOT"]
 
 class SwarmEnv(DirectMARLEnv, SwarmCore):
     cfg: SwarmEnvCfg
+    _get_observations = SwarmCore._get_observations
+    _get_rewards = SwarmCore._get_rewards
+    _get_dones = SwarmCore._get_dones
 
     def __init__(self, cfg: SwarmEnvCfg, render_mode: str | None = None, **kwargs):
         super().__init__(cfg, render_mode, **kwargs)
