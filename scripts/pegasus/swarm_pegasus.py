@@ -816,7 +816,7 @@ if __name__ == "__main__":
         main()
     except BaseException:
         os.makedirs(args.out, exist_ok=True)
-        with open(os.path.join(args.out, "error.txt"), "w") as fh:
+        with open(os.path.join(args.out, f"error_{args.method}.txt"), "w") as fh:
             traceback.print_exc(file=fh)
         traceback.print_exc()
         sys.stdout.flush()

@@ -26,6 +26,11 @@ LARIAD_DIR="$WORK/assets/lariad/terrain.generator/data"
 PROJECT_DIR="${SLURM_SUBMIT_DIR}"
 RESULTS="${RESULTS:-logs/results/pegasus_${SLURM_JOB_ID}}"
 mkdir -p "$PROJECT_DIR/$RESULTS"
+if [ "$METHOD" = "policy" ] && [[ " $* " != *" --checkpoint "* ]]; then
+  CKPT=$(ls -t "$PROJECT_DIR"/logs/skrl/ncr_swarm/*/checkpoints/best_agent.pt 2>/dev/null | head -1 || true)
+  [ -n "$CKPT" ] || { echo "No trained checkpoint under logs/skrl/ncr_swarm; run ./train.sh train first." >&2; exit 1; }
+  set -- "$@" --checkpoint "${CKPT#"$PROJECT_DIR"/}"
+fi
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
 CACHE="$NODE_TMP/isaac62-$SLURM_JOB_ID"
 for d in main computecache logs config data pkg hub kit/cache kit/data tmp vartmp home; do mkdir -p "$CACHE/$d"; done
@@ -56,13 +61,13 @@ apptainer exec --nv --containall --cleanenv --writable-tmpfs --home "$CACHE/home
   -B "$PROJECT_DIR:/workspace/run:rw" \
   -B "$ASSET_DIR:/workspace/assets:ro" \
   -B "$LARIAD_DIR:/workspace/lariad:ro" \
-  "$SIF_IMAGE" bash -c "cd /workspace/run && /isaac-sim/python.sh scripts/pegasus/swarm_pegasus.py \
-    --method '$METHOD' --out '$RESULTS' $*"
+  "$SIF_IMAGE" bash -c "cd /workspace/run && rc=0 && /isaac-sim/python.sh scripts/pegasus/swarm_pegasus.py \
+    --method '$METHOD' --out '$RESULTS' $* || rc=\$?; /isaac-sim/python.sh scripts/eval/pegasus_table.py '$RESULTS' || true; exit \$rc" || true
 
 cp "$CACHE"/kit/data/Kit/*/*/*.py.txt "$PROJECT_DIR/logs/" 2>/dev/null || true
 if [ ! -f "$PROJECT_DIR/$RESULTS/pegasus_$METHOD.json" ]; then
-  echo "No metrics written; see $RESULTS/error.txt and this job's .err" >&2
-  cat "$PROJECT_DIR/$RESULTS/error.txt" >&2 2>/dev/null || true
+  echo "No metrics written; see $RESULTS/error_$METHOD.txt and this job's .err" >&2
+  cat "$PROJECT_DIR/$RESULTS/error_$METHOD.txt" >&2 2>/dev/null || true
   exit 1
 fi
 echo "Saved to $PROJECT_DIR/$RESULTS"
