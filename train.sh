@@ -22,23 +22,6 @@ evaluate_chain() {
   echo "Everything lands in $run"
 }
 
-pegasus_chain() {
-  local run="$1/pegasus" dep="$2" ids=() id m
-  shift 2
-  mkdir -p "$run"
-  for m in policy apf harmonic dijkstra dijkstra_rvo dwa prm boids consensus; do
-    if [ "$m" = policy ] && [ -z "$dep" ] && ! ls logs/skrl/ncr_swarm/*/checkpoints/best_agent.pt >/dev/null 2>&1; then
-      echo "No trained checkpoint yet; Pegasus comparison runs the classical methods only"
-      continue
-    fi
-    id=$("${SUBMIT[@]}" --export="ALL,RESULTS=$run" --parsable ${dep:+--dependency=afterany:$dep} pegasus.slurm "$m" "$@")
-    dep="${id%%;*}"
-    ids+=("$dep")
-  done
-  echo "Submitted Pegasus runs one after another: ${ids[*]}"
-  echo "Table and chart update after each run: $run/pegasus_comparison.md and .png"
-}
-
 case "${1:-}" in
   video|preview)
     STEP=record
@@ -71,14 +54,16 @@ case "${1:-}" in
     T=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable train.slurm train "$@")
     echo "Submitted train ${T%%;*}"
     evaluate_chain "$RUN" "${T%%;*}"
-    read -r -a PEG <<< "${PEGASUS_ARGS:-}"
-    pegasus_chain "$RUN" "${T%%;*}" "${PEG[@]}"
     ;;
   pegasus)
     shift
-    RUN="logs/results/$(date +%Y-%m-%d_%H-%M-%S)"
-    [ -d "${1:-}" ] && { RUN="$1"; shift; }
-    pegasus_chain "$RUN" "" "$@"
+    RUN="logs/results/$(date +%Y-%m-%d_%H-%M-%S)_pegasus"
+    [ -d "${1:-}" ] && { RUN="$1/pegasus"; shift; }
+    WHAT=all
+    case "${1:-}" in all|classical|policy|apf*|harmonic*|dijkstra*|dwa*|prm*|boids*|consensus*) WHAT="$1"; shift ;; esac
+    mkdir -p "$RUN"
+    ID=$("${SUBMIT[@]}" --export="ALL,RESULTS=$RUN" --parsable pegasus.slurm "$WHAT" "$@")
+    echo "Submitted one Pegasus job ${ID%%;*} ($WHAT, ${PARALLEL:-3} methods at a time); results in $RUN"
     ;;
   train)
     shift

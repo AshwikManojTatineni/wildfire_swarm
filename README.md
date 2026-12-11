@@ -231,7 +231,7 @@ cd ~ && git clone https://github.com/AshwikManojTatineni/wildfire_swarm.git && c
 ./install.sh render   # once: both containers + robot models to /scratch/$USER/ncr_work (CPU job)
 ./train.sh smoke      # ~10 min: random actions, checks the robots and forest load
 ./train.sh preview    # see the terrain before training: random actions, rendered on an L40S
-./train.sh            # train, compare with the classical methods in Isaac Lab and in Pegasus, record and render
+./train.sh            # train, compare with the classical methods, record and render: chained jobs
 ```
 
 `./train.sh` submits training, then up to three evaluation jobs (they run even if training hits its
@@ -251,7 +251,7 @@ logs/results/<date>/
 │   ├── <method>.mp4      # one map video per method (policy and each classical planner)
 │   └── replays/          # their recordings
 ├── convergence/          # convergence.csv, return / spots curves, TensorBoard events
-└── pegasus/              # the same comparison in Isaac Sim 6.2 + Pegasus (see below)
+└── pegasus/              # `./train.sh pegasus <this folder>`: the same comparison in Pegasus (see below)
 ```
 
 Copy it to your laptop with:
@@ -263,10 +263,7 @@ scp -r at6287@login.torch.hpc.nyu.edu:wildfire_swarm/logs/results/<date> .
 `swarm.mp4` replays the newest checkpoint in forest 0 with the fire, flames and smoke rebuilt from the
 recording; the robots move exactly as the policy drove them in training's simulator.
 `./train.sh train` trains only; `./train.sh evaluate` and `./train.sh render` run the later steps alone.
-After training, `./train.sh` also queues one Pegasus job per method (the policy first, then the eight
-classical planners), one after another, each on the same forest, fires and start. They start once
-training ends and run alongside the Isaac Lab evaluation. Set `PEGASUS_ARGS="--video"` to add a chase
-video to each.
+The Pegasus comparison is a separate single job; submit it when the Isaac Lab chain is done.
 
 The full walkthrough is in [tutorial/tutorial.md](tutorial/tutorial.md).
 
@@ -295,14 +292,20 @@ with warp against the forest mesh using the same patterns as the Isaac Lab RayCa
 
 ```bash
 ./install.sh pegasus
-sbatch pegasus.slurm dijkstra --video
+sbatch pegasus.slurm dijkstra --video            # one method
 sbatch pegasus.slurm policy                      # newest best_agent.pt under logs/skrl/ncr_swarm
-./train.sh pegasus                               # policy (if trained) + all eight classical planners
-./train.sh pegasus logs/results/<date> --video   # add them to a training run's folder, with videos
+./train.sh pegasus                               # one job: policy (if trained) + all eight classical planners
+./train.sh pegasus classical                     # one job: the eight classical planners only
+./train.sh pegasus logs/results/<date> --video   # into a training run's folder, with chase videos
+PARALLEL=2 ./train.sh pegasus                    # fewer Isaac Sim processes at once
 ```
 
-`./train.sh pegasus` queues one job per method in a row, all writing to `<run>/pegasus/`. After each
-job, `pegasus_comparison.md`, `.csv` and `.png` are rebuilt from every finished run there: fire spots
+`./train.sh pegasus` submits a single L40S job (2 h limit). It runs every method in its own Isaac Sim
+process, three at a time on the one GPU (`PARALLEL`, default 3; one process leaves most of the GPU
+idle), each on the same forest, fires and start (`SEED`, default 0). A method that crashes does not
+stop the others. Each method's console output goes to `log_<method>.txt`, and GPU use every 30 s to
+`logs/gpu_<job>.csv`. A comma list (`dijkstra,dwa,prm`) runs just those. When all are done,
+`pegasus_comparison.md`, `.csv` and `.png` are built from every finished run in the folder: fire spots
 reached, time to reach them all, fire out and when, cells burned and still burning, area searched,
 collisions, Carter speed and pose error, how much of the forest the team mapped, help calls, and wall
 time. The policy is the MAPPO checkpoint trained in Isaac Lab, run unchanged on the Pegasus robots.
