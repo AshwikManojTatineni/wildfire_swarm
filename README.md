@@ -182,9 +182,14 @@ wildfire_swarm/
   keep-out band along the tile edge. Obstacles are grown by 0.4 m (a round kernel, so 1 m gaps stay
   open) and unknown cells cost three times as much as cells seen free. Every 2 s one UAV (in turn)
   plans a trail on its own fused map from each Carter's reported position to its goal, favouring
-  ground it has seen through the canopy, and posts it as up to 8 waypoints 1.5 m apart. A Carter with
-  a fresh trail (under 6 s old) steers for the first waypoint more than 2 m ahead of it and plans
-  around anything its own LiDAR finds on the way. Trails are off in training. The UAVs run the monitoring rule above. The methods differ in how the ground robots move to their target:
+  ground it has seen through the canopy, and posts it as up to 16 waypoints 0.75 m apart. A Carter
+  with a fresh trail (under 6 s old) still plans all the way to its goal on its own map, but cells
+  along the trail cost half, so it follows the trail where its LiDAR agrees and leaves it where
+  its LiDAR finds a tree or a dead end. Each Carter also treats the other Carters' reported positions
+  as 0.45 m obstacles, so two Carters meeting in a gap take different gaps instead of pushing. If a
+  Carter that is more than 2 m from its goal moves less than 0.3 m in 3 s, it marks the spot 0.6 m
+  ahead of it as blocked for 10 s and replans at once, so it backs off a blockage its sensors missed
+  (a low rock, a teammate). Trails are off in training. The UAVs run the monitoring rule above. The methods differ in how the ground robots move to their target:
 
   | Method | Family |
   | --- | --- |

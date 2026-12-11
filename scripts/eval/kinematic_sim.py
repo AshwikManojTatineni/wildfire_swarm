@@ -248,6 +248,11 @@ class KinematicSwarm:
         hit = (gap < 0.15).any(-1)
         self.collisions += hit.sum(1).float()
         new = torch.where(hit.unsqueeze(-1), self.ugv_xy, new)
+        pair = (new[:, :, None] - self.ugv_xy[:, None]).norm(dim=-1)
+        pair = pair + torch.eye(self.ng, device=self.device) * 1e3
+        closer = pair < (self.ugv_xy[:, :, None] - self.ugv_xy[:, None]).norm(dim=-1)
+        bump = ((pair < 0.7) & closer).any(-1)
+        new = torch.where(bump.unsqueeze(-1), self.ugv_xy, new)
         self.ugv_vel = (new - self.ugv_xy) / dt
         self.ugv_xy = new
         step = uav_act.clamp(-1, 1) * self.c["uav_max_speed"] * dt

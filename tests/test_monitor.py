@@ -103,7 +103,7 @@ def test_canopy_closes_only_under_crowns():
     assert mask[0, 20, 20] and not mask[0, 0, 0]
 
 
-def test_trail_threads_a_gap_and_carter_aims_along_it():
+def test_trail_threads_a_gap_and_marks_a_cheap_corridor():
     occ = torch.zeros(1, 80, 80, dtype=torch.bool)
     occ[0, 40, :] = True
     occ[0, 40, 60:64] = False
@@ -113,8 +113,37 @@ def test_trail_threads_a_gap_and_carter_aims_along_it():
     crossing = pts[0, 0][(pts[0, 0, :, 0] > -0.5) & (pts[0, 0, :, 0] < 0.5)]
     assert len(crossing) == 0 or (crossing[:, 1] > 4.0).all()
     assert (pts[0, 0, :, 1] > 2.0).any()
-    aim = classical.trail_aim(start, goal, pts, ok)
-    assert aim[0, 0, 1] > 0.5
+    lane = classical.trail_corridor(pts, ok, goal, 80, 20.0)
+    gap = classical.cell_of(torch.tensor([0.1, 5.4]), 80, 20.0)
+    assert lane[0, 0, gap[0], gap[1]] and not lane[0, 0, 40, 10]
+
+
+def test_each_carter_plans_around_its_teammates_but_not_itself():
+    c = (torch.arange(80, dtype=torch.float32) + 0.5) * 0.25 - 10.0
+    grid = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
+    xy = torch.tensor([[[0.0, 0.0], [2.0, 0.0]]])
+    mates = classical.teammates_grid(xy, grid)
+    a, b = classical.cell_of(xy[0, 0], 80, 20.0), classical.cell_of(xy[0, 1], 80, 20.0)
+    assert mates[0, 0, b[0], b[1]] and not mates[0, 0, a[0], a[1]]
+    assert mates[0, 1, a[0], a[1]] and not mates[0, 1, b[0], b[1]]
+
+
+def test_a_carter_that_stops_moving_blocks_the_way_ahead_and_replans():
+    n = 20
+    g = fire.FireGrid(1, float(n), 1.0, "cpu")
+    p = torch.zeros(1, n, n)
+    p[0, 15:18, 10] = 1.0
+    t = classical.Team(torch.tensor([[[-6.0, 0.0]]]), torch.zeros(1, 1), torch.zeros(1, 1, 2),
+                       torch.zeros(1, 1, 2), p, p, torch.zeros(1, 4, 4), g.centers,
+                       torch.zeros(1, 80, 80, dtype=torch.bool), float(n), torch.zeros(1, 1, 3),
+                       torch.tensor([[1.0, 0.0]]))
+    planner = classical.Planner("dijkstra", float(n), "cpu")
+    for _ in range(classical.STUCK_STEPS + 2):
+        planner.act(t)
+    assert planner.stuck_events >= 1
+    ahead = classical.cell_of(torch.tensor([-5.4, 0.0]), 80, 20.0)
+    assert planner.block[0, 0, ahead[0], ahead[1]] > 0
+    assert planner.field[0, 0, ahead[0], ahead[1]] >= 1e5
 
 
 def test_dense_forest_keeps_a_carter_sized_gap():

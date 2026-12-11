@@ -10,9 +10,14 @@ GRID = 0.25
 ROBOT_R = 0.45
 CLEARANCE = 0.4
 UNKNOWN_COST = 2.0
-TRAIL_LEN = 8
-TRAIL_STEP = 1.5
-LOOKAHEAD = 2.0
+TRAIL_LEN = 16
+TRAIL_STEP = 0.75
+TRAIL_DISCOUNT = 0.5
+MATE_R = 0.45
+STUCK_STEPS = 30
+STUCK_MOVE = 0.3
+BLOCK_R = 0.4
+BLOCK_STEPS = 100
 K_TARGETS = 8
 MONITOR_AGE = 20.0
 EDGE = 2.0
@@ -158,19 +163,30 @@ def trails(occ: torch.Tensor, free: torch.Tensor | None, starts: torch.Tensor, g
     return pts, start_val < 1e5
 
 
-def trail_aim(xy: torch.Tensor, goal: torch.Tensor, trail: torch.Tensor | None, ok: torch.Tensor | None,
-              lookahead: float = LOOKAHEAD) -> torch.Tensor:
+def trail_corridor(trail: torch.Tensor | None, ok: torch.Tensor | None, goal: torch.Tensor, m: int,
+                   tile: float, width: int = 2) -> torch.Tensor | None:
     if trail is None or ok is None:
-        return goal
+        return None
     pts = torch.cat([trail, goal.unsqueeze(2)], dim=2)
-    d = (pts - xy.unsqueeze(2)).norm(dim=-1)
-    near = d.argmin(dim=-1, keepdim=True)
-    k = torch.arange(pts.shape[2], device=xy.device)[None, None]
-    ahead = (k >= near) & (d > lookahead)
-    first = torch.where(ahead, k, torch.full_like(k, pts.shape[2] - 1)).min(dim=-1).values
-    aim = pts.gather(2, first[..., None, None].expand(-1, -1, 1, 2)).squeeze(2)
+    a, b = pts[:, :, :-1], pts[:, :, 1:]
+    s = torch.linspace(0.0, 1.0, 8, device=goal.device)[:, None]
+    line = (a.unsqueeze(3) + (b - a).unsqueeze(3) * s).flatten(2, 3)
+    idx = cell_of(line, m, tile)
+    mask = torch.zeros(*goal.shape[:2], m * m, device=goal.device)
+    mask.scatter_(2, idx[..., 0] * m + idx[..., 1], 1.0)
+    k = 2 * width + 1
+    mask = F.max_pool2d(mask.view(*goal.shape[:2], m, m), k, 1, width) > 0
     same = (trail[:, :, -1] - goal).norm(dim=-1) < 1.5
-    return torch.where((ok & same).unsqueeze(-1), aim, goal)
+    return mask & (ok & same)[..., None, None]
+
+
+def teammates_grid(xy: torch.Tensor, grid: torch.Tensor, radius: float = MATE_R) -> torch.Tensor:
+    d = (grid[None, None] - xy[:, :, None, None]).norm(dim=-1)
+    disc = d < radius
+    n = xy.shape[1]
+    other = ~torch.eye(n, dtype=torch.bool, device=xy.device)
+    mates = (other[None, :, :, None, None] & disc[:, None]).any(dim=2)
+    return mates & ~(d < radius + 0.1)
 
 
 def cell_of(xy: torch.Tensor, m: int, tile: float) -> torch.Tensor:
@@ -367,6 +383,10 @@ class Planner:
         self.field = None
         self.goals = None
         self.final = None
+        self.anchor = None
+        self.still = None
+        self.block = None
+        self.stuck_events = 0
         self.assign = None
         self.nodes = None
 
@@ -377,9 +397,15 @@ class Planner:
         self.safe = F.max_pool2d(self.sensed.float().unsqueeze(1), 3, 1, 1).squeeze(1) > 0
         if self.method == "prm" and self.nodes is None:
             self._build_roadmap(self.seed)
-        if self.count % self.replan_every == 0 or self.goals is None:
+        stuck = self._watch(team)
+        if self.count % self.replan_every == 0 or self.goals is None or bool(stuck):
             self.final, self.assign = ugv_goals(team, self.final)
-            self.goals = trail_aim(team.ugv_xy, self.final, team.trail, team.trail_ok)
+            self.goals = self.final
+            corridor = trail_corridor(team.trail, team.trail_ok, self.final, self.m, self.tile)
+            self.ugv_cost = self.cost[:, None].expand(-1, self.goals.shape[1], -1, -1)
+            if corridor is not None:
+                self.ugv_cost = torch.where(corridor, self.ugv_cost * TRAIL_DISCOUNT, self.ugv_cost)
+            self.ugv_block = self.occ[:, None] | teammates_grid(team.ugv_xy, self.grid_xy) | (self.block > 0)
             if self.method in ("harmonic", "dijkstra", "dijkstra_rvo", "dwa", "consensus"):
                 self.field = (self._harmonic(self.goals) if self.method == "harmonic"
                               else self._wavefront(self.goals))
@@ -460,12 +486,34 @@ class Planner:
 
     def _wavefront(self, goals: torch.Tensor, iters: int | None = None) -> torch.Tensor:
         goal = self._goal_mask(goals)
-        return wavefront(self.occ[:, None].expand_as(goal), goal, self.cost[:, None], iters or 3 * self.m)
+        return wavefront(self.ugv_block, goal, self.ugv_cost, iters or 3 * self.m)
+
+    def _watch(self, team: Team) -> torch.Tensor:
+        xy = team.ugv_xy
+        if self.anchor is None or self.anchor.shape != xy.shape:
+            self.anchor = xy.clone()
+            self.still = torch.zeros(xy.shape[:2], dtype=torch.long, device=xy.device)
+            self.block = torch.zeros(*xy.shape[:2], self.m, self.m, dtype=torch.long, device=xy.device)
+            return torch.zeros((), dtype=torch.bool, device=xy.device)
+        self.block = (self.block - 1).clamp(min=0)
+        moved = (xy - self.anchor).norm(dim=-1) > STUCK_MOVE
+        self.anchor = torch.where(moved.unsqueeze(-1), xy, self.anchor)
+        self.still = torch.where(moved, torch.zeros_like(self.still), self.still + 1)
+        far = (self.final - xy).norm(dim=-1) > 2.0 if self.final is not None else torch.zeros_like(moved)
+        stuck = (self.still >= STUCK_STEPS) & far
+        if stuck.any():
+            ahead = xy + 0.6 * torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
+            disc = (self.grid_xy[None, None] - ahead[:, :, None, None]).norm(dim=-1) < BLOCK_R
+            self.block = torch.where(stuck[..., None, None] & disc, torch.full_like(self.block, BLOCK_STEPS),
+                                     self.block)
+            self.still = torch.where(stuck, torch.zeros_like(self.still), self.still)
+            self.stuck_events += int(stuck.sum())
+        return stuck.any()
 
     def _harmonic(self, goals: torch.Tensor, iters: int | None = None) -> torch.Tensor:
         iters = iters or 6 * self.m
         goal = self._goal_mask(goals)
-        wall = self.occ[:, None].expand_as(goal) & ~goal
+        wall = self.ugv_block & ~goal
         psi = goal.double()
         for _ in range(iters):
             psi = F.avg_pool2d(F.pad(psi, (1, 1, 1, 1)), 3, 1, 0) * 9 / 8 - psi / 8
