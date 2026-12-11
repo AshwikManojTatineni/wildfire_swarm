@@ -175,15 +175,21 @@ wildfire_swarm/
   time to reach all, burned cells, episode length, collisions, robots that left the tile or flipped,
   mean ground-robot speed `ugv_speed`, localization error `loc_error`, ...).
 - **Classical baselines:** `classical.py` drives the same robots without learning. All methods share
-  one task allocation: targets are the peaks of the priority map, weighted by fire size, and each
-  ground robot is assigned one greedily by size / (distance + 2), at most as many robots per fire as
-  its size calls for. A ground robot that holds a valid drone goal drives to it instead. They plan
+  one task allocation: targets are the peaks of the priority map, weighted by fire size. A ground
+  robot within 3 m of a burning cell (its suppression reach) stays on that fire until it is out, up
+  to the fire's robot cap, nearest first. Every other fire then gets its nearest free robot, and the
+  rest are assigned greedily by size / (distance to the fire's edge + 2), at most as many robots per
+  fire as its size calls for. A robot is not sent into the middle of a fire: its goal is a point
+  1.5 m outside the nearest burning cell of its fire on its own side, and teammates on the same fire
+  take cells at least 1.5 m apart, so they work in from different sides. As the edge cells go out the
+  goal moves inward. A ground robot that holds a valid drone goal drives to it instead. They plan
   from the estimated positions on the ground robots' fused map, not the true forest, with a 0.75 m
   keep-out band along the tile edge. Obstacles are grown by 0.4 m (a round kernel, so 1 m gaps stay
-  open) and unknown cells cost three times as much as cells seen free. Every 2 s one UAV (in turn)
+  open), unknown cells cost three times as much as cells seen free and burning cells four times, so
+  paths go around a fire rather than through it. Every 1 s one UAV (in turn)
   plans a trail on its own fused map from each Carter's reported position to its goal, favouring
   ground it has seen through the canopy, and posts it as up to 16 waypoints 0.75 m apart. A Carter
-  with a fresh trail (under 6 s old) still plans all the way to its goal on its own map, but cells
+  with a fresh trail (under 3 s old) still plans all the way to its goal on its own map, but cells
   along the trail cost half, so it follows the trail where its LiDAR agrees and leaves it where
   its LiDAR finds a tree or a dead end. Each Carter also treats the other Carters' reported positions
   as 0.45 m obstacles, so two Carters meeting in a gap take different gaps instead of pushing. If a

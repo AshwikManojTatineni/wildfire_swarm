@@ -29,6 +29,10 @@ SPOT_WEIGHT = 2.0
 FIRE_FLOOR = 0.5
 KEEP_RADIUS = 3.0
 KEEP_GAIN = 2.5
+ENGAGE_R = 3.0
+STANDOFF = 1.5
+ENTRY_GAP = 1.5
+FIRE_COST = 4.0
 
 METHODS = {
     "apf": "Artificial potential field",
@@ -125,11 +129,20 @@ def goal_mask(goals: torch.Tensor, m: int, tile: float) -> torch.Tensor:
     return F.max_pool2d(mask.float(), 3, 1, 1) > 0
 
 
+def fire_cost(fire: torch.Tensor | None, m: int) -> torch.Tensor | float:
+    if fire is None:
+        return 1.0
+    k = m // fire.shape[-1]
+    hot = (fire > 0).repeat_interleave(k, dim=-2).repeat_interleave(k, dim=-1)
+    return 1.0 + (FIRE_COST - 1.0) * hot.float()
+
+
 def trails(occ: torch.Tensor, free: torch.Tensor | None, starts: torch.Tensor, goals: torch.Tensor, tile: float,
-           length: int = TRAIL_LEN, spacing: float = TRAIL_STEP) -> tuple[torch.Tensor, torch.Tensor]:
+           length: int = TRAIL_LEN, spacing: float = TRAIL_STEP,
+           fire: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     m = occ.shape[-1]
     blocked = inflate(occ)[:, None].expand(-1, goals.shape[1], -1, -1)
-    cost = step_cost(occ, free)[:, None]
+    cost = (step_cost(occ, free) * fire_cost(fire, m))[:, None]
     field = wavefront(blocked, goal_mask(goals, m, tile), cost, 3 * m)
     c = (torch.arange(m, device=occ.device, dtype=torch.float32) + 0.5) * GRID - tile / 2
     grid = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
@@ -176,8 +189,8 @@ def trail_corridor(trail: torch.Tensor | None, ok: torch.Tensor | None, goal: to
     mask.scatter_(2, idx[..., 0] * m + idx[..., 1], 1.0)
     k = 2 * width + 1
     mask = F.max_pool2d(mask.view(*goal.shape[:2], m, m), k, 1, width) > 0
-    same = (trail[:, :, -1] - goal).norm(dim=-1) < 1.5
-    return mask & (ok & same)[..., None, None]
+    toward = (trail[:, :, -1] - goal).norm(dim=-1) < (trail[:, :, 0] - goal).norm(dim=-1)
+    return mask & (ok & toward)[..., None, None]
 
 
 def teammates_grid(xy: torch.Tensor, grid: torch.Tensor, radius: float = MATE_R) -> torch.Tensor:
@@ -225,19 +238,43 @@ def section_centers(tile: float, sections: int, device) -> torch.Tensor:
 
 
 def allocate(xy: torch.Tensor, tgt: torch.Tensor, weight: torch.Tensor, valid: torch.Tensor,
-             previous: torch.Tensor | None = None) -> torch.Tensor:
+             keep: torch.Tensor | None = None, fixed: torch.Tensor | None = None,
+             dist: torch.Tensor | None = None) -> torch.Tensor:
     e, n, k = xy.shape[0], xy.shape[1], tgt.shape[1]
-    d = (xy[:, :, None] - tgt[:, None]).norm(dim=-1)
+    d = (xy[:, :, None] - tgt[:, None]).norm(dim=-1) if dist is None else dist
+    d = torch.where(torch.isfinite(d), d, (xy[:, :, None] - tgt[:, None]).norm(dim=-1))
     base = weight[:, None] / (d + 2.0)
-    if previous is not None:
-        keep = (previous[:, :, None] - tgt[:, None]).norm(dim=-1) < KEEP_RADIUS
+    reach = d
+    if keep is not None:
         base = torch.where(keep, KEEP_GAIN * base, base)
+        reach = torch.where(keep, d - KEEP_RADIUS, d)
     w = torch.where(valid, weight, torch.zeros_like(weight))
     share = (n * w / w.sum(dim=1, keepdim=True).clamp(min=1e-6)).floor()
     cap = torch.minimum(share, (w / MASS_PER_ROBOT).ceil()).clamp(min=1.0)
     out = torch.full((e, n), -1, dtype=torch.long, device=xy.device)
     load = torch.zeros(e, k, device=xy.device)
     rows = torch.arange(e, device=xy.device)
+    if fixed is not None:
+        at = fixed.clamp(min=0)
+        near = torch.where(fixed >= 0, d.gather(2, at.unsqueeze(-1)).squeeze(-1), torch.full_like(d[..., 0], float("inf")))
+        for _ in range(n):
+            room = (load.gather(1, at) < cap.gather(1, at)) & (out < 0)
+            best, i = torch.where(room, near, torch.full_like(near, float("inf"))).min(dim=1)
+            ok = torch.isfinite(best)
+            if not ok.any():
+                break
+            out[rows[ok], i[ok]] = at[rows[ok], i[ok]]
+            load[rows[ok], at[rows[ok], i[ok]]] += 1
+    for _ in range(n):
+        need = valid & (load == 0)
+        cost = torch.where(need[:, None] & (out[..., None] < 0), reach, torch.full_like(reach, float("inf")))
+        best, flat = cost.flatten(1).min(dim=1)
+        ok = torch.isfinite(best)
+        if not ok.any():
+            break
+        i, j = flat // k, flat % k
+        out[rows[ok], i[ok]] = j[ok]
+        load[rows[ok], j[ok]] += 1
     for _ in range(n):
         score = base / (1.0 + load[:, None]) ** 2
         free = valid & (load < cap)
@@ -265,25 +302,73 @@ def explore_goals(xy: torch.Tensor, cover: torch.Tensor, tile: float) -> torch.T
     return goals
 
 
+def fire_members(priority: torch.Tensor, centers: torch.Tensor, tgt: torch.Tensor,
+                 valid: torch.Tensor) -> torch.Tensor:
+    cells = centers.view(-1, 2)
+    dk = (cells[None, :, None] - tgt[:, None]).norm(dim=-1)
+    dk = torch.where(valid[:, None], dk, torch.full_like(dk, float("inf")))
+    near, owner = dk.min(dim=-1)
+    owned = (priority.flatten(1) > 0) & (near < 5.0)
+    k = torch.arange(tgt.shape[1], device=tgt.device)
+    return owned[..., None] & (owner[..., None] == k)
+
+
+def edge_distance(xy: torch.Tensor, cells: torch.Tensor, member: torch.Tensor) -> torch.Tensor:
+    d = (xy[:, :, None] - cells[None, None]).norm(dim=-1)
+    d = torch.where(member[:, None], d[..., None], torch.full_like(d[..., None], float("inf")))
+    return d.min(dim=2).values
+
+
+def fire_goals(priority: torch.Tensor, centers: torch.Tensor, xy: torch.Tensor,
+               previous: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    tgt, w, valid = fire_targets(priority, centers)
+    cells = centers.view(-1, 2)
+    member = fire_members(priority, centers, tgt, valid)
+    dist = edge_distance(xy, cells, member)
+    near, k = dist.min(dim=-1)
+    fixed = torch.where(near < ENGAGE_R, k, torch.full_like(k, -1))
+    keep = None if previous is None else edge_distance(previous, cells, member) < KEEP_RADIUS
+    assign = allocate(xy, tgt, w, valid, keep, fixed, dist)
+    return entry_points(xy, assign, cells, member, tgt, tile_of(centers)), assign
+
+
 def dispatch(priority: torch.Tensor, centers: torch.Tensor, ugv_xy: torch.Tensor,
              previous: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    tgt, w, valid = fire_targets(priority, centers)
-    assign = allocate(ugv_xy, tgt, w, valid, previous)
-    goal = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
-    ok = assign >= 0
-    if previous is not None:
-        cell = (previous.unsqueeze(2) - centers.view(1, 1, -1, 2)).norm(dim=-1).argmin(dim=-1)
-        live = fire_mass(priority).flatten(1).gather(1, cell) > 0.5
-        goal = torch.where(live.unsqueeze(-1), previous, goal)
-        ok = ok | live
-    return goal, ok
+    goal, assign = fire_goals(priority, centers, ugv_xy, previous)
+    return goal, assign >= 0
+
+
+def entry_points(xy: torch.Tensor, assign: torch.Tensor, cells: torch.Tensor, member: torch.Tensor,
+                 tgt: torch.Tensor, tile: float) -> torch.Tensor:
+    e, n = assign.shape
+    rows = torch.arange(e, device=xy.device)
+    goal = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2)).clone()
+    mine = member.gather(2, assign.clamp(min=0)[:, None].expand(-1, cells.shape[0], -1)).transpose(1, 2)
+    mine = mine & (assign >= 0)[..., None]
+    dc = (xy[:, :, None] - cells[None, None]).norm(dim=-1)
+    dc = torch.where(mine, dc, torch.full_like(dc, float("inf")))
+    order = dc.min(dim=-1).values.argsort(dim=1)
+    taken = torch.zeros(e, cells.shape[0], dtype=torch.bool, device=xy.device)
+    half = tile / 2 - EDGE / 2
+    for r in range(n):
+        i = order[:, r]
+        cand = mine[rows, i]
+        free = cand & ~taken
+        use = torch.where(free.any(-1, keepdim=True), free, cand)
+        c = torch.where(use, dc[rows, i], torch.full_like(dc[rows, i], float("inf"))).argmin(dim=-1)
+        has = use.any(-1)
+        at = cells[c]
+        away = xy[rows, i] - at
+        dist = away.norm(dim=-1, keepdim=True)
+        stand = at + away / dist.clamp(min=1e-6) * dist.clamp(max=STANDOFF)
+        goal[rows, i] = torch.where(has.unsqueeze(-1), stand.clamp(-half, half), goal[rows, i])
+        taken |= has.unsqueeze(-1) & ((cells[None] - at[:, None]).norm(dim=-1) < ENTRY_GAP)
+    return goal
 
 
 def ugv_goals(team: Team, previous: torch.Tensor | None = None):
-    tgt, w, valid = fire_targets(team.priority, team.centers)
-    assign = allocate(team.ugv_xy, tgt, w, valid, previous)
+    chosen, assign = fire_goals(team.priority, team.centers, team.ugv_xy, previous)
     explore = explore_goals(team.ugv_xy, team.cover, team.tile)
-    chosen = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
     goals = torch.where((assign >= 0).unsqueeze(-1), chosen, explore)
     if team.goal is not None:
         goals = torch.where(team.goal_ok.unsqueeze(-1), team.goal, goals)
@@ -393,7 +478,7 @@ class Planner:
     def act(self, team: Team) -> tuple[torch.Tensor, torch.Tensor]:
         self.sensed = team.occ | self.border
         self.occ = inflate(self.sensed)
-        self.cost = step_cost(team.occ, team.free)
+        self.cost = step_cost(team.occ, team.free) * fire_cost(team.priority, self.m)
         self.safe = F.max_pool2d(self.sensed.float().unsqueeze(1), 3, 1, 1).squeeze(1) > 0
         if self.method == "prm" and self.nodes is None:
             self._build_roadmap(self.seed)

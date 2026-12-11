@@ -95,8 +95,8 @@ class SwarmParams:
     thermal_ground_w = -1.0
     canopy_crown = 1.4
     canopy_closed = 0.55
-    trail_period = 2.0
-    trail_ttl = 6.0
+    trail_period = 1.0
+    trail_ttl = 3.0
     comm_range_air = 60.0
     comm_range_air_ground = 30.0
     comm_range_ground = 10.0

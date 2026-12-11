@@ -41,8 +41,8 @@ def test_bigger_fire_gets_more_robots_and_small_fire_one():
     g = fire.FireGrid(1, 20.0, 1.0, "cpu")
     xy = torch.zeros(1, 6, 2)
     goal, ok = classical.dispatch(p, g.centers, xy)
-    big = (goal[0] - torch.tensor([-5.5, -5.5])).norm(dim=-1) < 2.0
-    small = (goal[0] - torch.tensor([5.5, 5.5])).norm(dim=-1) < 2.0
+    big = (goal[0] - torch.tensor([-5.5, -5.5])).norm(dim=-1) < (goal[0] - torch.tensor([5.5, 5.5])).norm(dim=-1)
+    small = ~big
     assert ok.all() and small.sum() == 1 and big.sum() == 5
 
 
@@ -66,8 +66,34 @@ def test_nearest_drone_takes_the_fire_and_amr_keeps_a_live_goal():
     p[0, 14:17, 14:17] = 1.0
     g = fire.FireGrid(1, 20.0, 1.0, "cpu")
     prev = torch.tensor([[[5.5, 5.5]]])
-    goal, ok = classical.dispatch(p, g.centers, torch.tensor([[[-6.0, -6.0]]]), prev)
-    assert ok.all() and (goal[0, 0] - prev[0, 0]).norm() < 1e-6
+    goal, ok = classical.dispatch(p, g.centers, torch.tensor([[[-3.0, -6.0]]]), prev)
+    assert ok.all() and (goal[0, 0] - torch.tensor([-6.0, -6.0])).norm() < 3.0
+    goal, ok = classical.dispatch(p, g.centers, torch.tensor([[[0.0, 8.0]]]), prev)
+    assert ok.all() and (goal[0, 0] - torch.tensor([5.0, 5.0])).norm() < 3.0
+
+
+def test_carter_stops_at_the_near_edge_and_teammates_take_other_edges():
+    p = torch.zeros(1, 20, 20)
+    p[0, 8:13, 8:13] = 1.0
+    g = fire.FireGrid(1, 20.0, 1.0, "cpu")
+    xy = torch.tensor([[[-8.0, 0.0], [-8.0, 0.5], [8.0, 0.0]]])
+    goal, ok = classical.dispatch(p, g.centers, xy)
+    assert ok.all()
+    assert goal[0, 0, 0] < -2.5 and goal[0, 2, 0] > 2.5
+    assert (goal[0, 0] - goal[0, 1]).norm() > 1.0
+    burning = g.centers.view(-1, 2)[p.flatten() > 0]
+    gap = (goal[0][:, None] - burning[None]).norm(dim=-1).min(dim=-1).values
+    assert (gap > 0.7).all() and (gap < 2.0).all()
+
+
+def test_planner_prefers_going_around_a_fire():
+    fire_hot = torch.zeros(1, 20, 20, dtype=torch.bool)
+    fire_hot[0, 5:15, 9:11] = True
+    occ = torch.zeros(1, 80, 80, dtype=torch.bool)
+    start, goal = torch.tensor([[[0.0, -6.0]]]), torch.tensor([[[0.0, 6.0]]])
+    pts, ok = classical.trails(occ, None, start, goal, 20.0, fire=fire_hot)
+    inside = (pts[0, 0, :, 0].abs() < 4.5) & (pts[0, 0, :, 1].abs() < 0.9)
+    assert ok.all() and not inside.any()
 
 
 def test_targets_stay_off_the_tile_edge():

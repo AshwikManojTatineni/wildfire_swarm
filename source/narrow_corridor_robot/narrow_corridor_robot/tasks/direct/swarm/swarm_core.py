@@ -354,7 +354,7 @@ class SwarmCore:
         occ, free = m.map_of(i)
         stamp = m.goal_t[:, i]
         ok = (stamp >= 0) & (now[:, None] - stamp < c.goal_ttl)
-        pts, reach = classical.trails(occ, free, m.pose[:, i], m.goal[:, i], TILE)
+        pts, reach = classical.trails(occ, free, m.pose[:, i], m.goal[:, i], TILE, fire=m.heat[:, i] > HOT)
         m.post_trails(i, pts, ok & reach, now)
 
     def _get_observations(self) -> dict[str, torch.Tensor]:

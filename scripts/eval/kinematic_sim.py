@@ -221,7 +221,8 @@ class KinematicSwarm:
             i = tick % self.nu
             occ, free_map = m.map_of(i)
             fresh = (m.goal_t[:, i] >= 0) & (self.t - m.goal_t[:, i] < self.c["goal_ttl"])
-            pts, reach = classical.trails(occ, free_map, m.pose[:, i], m.goal[:, i], tile)
+            pts, reach = classical.trails(occ, free_map, m.pose[:, i], m.goal[:, i], tile,
+                                          fire=m.heat[:, i] > HOT)
             m.post_trails(i, pts, fresh & reach, now)
         self.trail, self.trail_ok = m.own_trails(self.nu, now, CFG["trail_ttl"])
 
