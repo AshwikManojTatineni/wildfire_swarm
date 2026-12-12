@@ -124,7 +124,8 @@ class SwarmParams:
     rew_suppress = 5.0
     rew_detect = 0.5
     rew_approach = 0.5
-    rew_collision = -2.0
+    rew_collision = -1.0
+    rew_contact = -0.05
     rew_cover = 1.0
     rew_burn = -0.05
     rew_time = -0.01
@@ -133,7 +134,7 @@ class SwarmParams:
     rew_smoke = 0.5
     rew_monitor = 20.0
     rew_goal = 2.0
-    rew_out_of_bounds = -100.0
+    rew_out_of_bounds = -20.0
 
 
 def params_dict() -> dict:

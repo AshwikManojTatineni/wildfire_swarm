@@ -55,7 +55,7 @@ This job:
 
 1. prints the GPU it got (`nvidia-smi`);
 2. installs the project package inside the container;
-3. builds 2048 dense forests, each with three Crazyflies and four Nova Carters;
+3. builds 1024 dense forests, each with three Crazyflies and four Nova Carters;
 4. runs 600 steps (60 s of simulated time) with random actions.
 
 It runs headless without rendering, so any Torch GPU works.
@@ -96,8 +96,8 @@ holds one eighth of the environments, spread over its eight rows.
 ```
 
 skrl writes TensorBoard logs and checkpoints to `logs/skrl/ncr_swarm/<date>_mappo_torch/`.
-Training stops on its own once the mean episode return has not improved by 2 % over 8 checks
-(240 steps apart, at least 3000 steps); the log shows `[CONVERGENCE]` lines and `convergence.csv`
+Training stops on its own once the mean episode return has not improved by 2 % over 6 checks
+(one episode, 600 steps, apart; at least 12000 steps), or after 4.5 h; the log shows `[CONVERGENCE]` lines and `convergence.csv`
 holds the curve. The evaluation job starts when training ends, even on a time-out, and uses the
 newest checkpoint.
 

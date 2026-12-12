@@ -162,17 +162,22 @@ wildfire_swarm/
 - **Team reward:** fire suppressed, new hotspots found, +0.5 per metre the ground robots close on the
   known hotspots (weighted by priority), +10 for each fire zone reached (scaled from 0.5x to 1x by how
   high its priority ranks), +1 for each new section reached, -0.05 for each newly burned cell (forest destroyed),
-  -2 for each collision with a tree, rock or teammate, time, and a bonus when the fire is out.
+  -1 each time a ground robot comes within 0.5 m of a tree or rock or 1 m of a teammate, -0.05 per
+  robot per step while it stays that close, time, and a bonus when the fire is out. (Penalising every
+  step near a trunk at -2 made standing still the best policy in a dense forest.)
   The UAVs also earn 20 x the drop in the team's mean monitoring value (fresh looks at stale fire
   and first looks at unseen forest), so hovering over one fire stops paying once it has been seen.
   Each ground robot earns +2 per metre it closes on the goal a UAV sent it.
   Progress terms reward a change, not a standing distance, so ending the episode early never pays.
-- **Episode end:** the fire is out, or a robot leaves its tile or flips (-100), or 60 s pass.
+- **Episode end:** the fire is out, or a robot leaves its tile or flips (-20), or 60 s pass.
 - **Training stops when it converges:** once per episode length (600 steps) `train.py` compares the
   mean return of the episodes that ended in that window with the best so far. A whole episode per
   window keeps the mix of early terminations and time-outs the same from check to check (a shorter
-  window swung between the two). After 4 checks in a row without a 2 % gain (and at least 3000 steps), it saves
-  a checkpoint and stops (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Each
+  window swung between the two). After 6 checks in a row without a 2 % gain (and at least 12000 steps),
+  or after 4.5 h of training (`--max_hours`, under the 5 h Slurm cap), it saves a checkpoint and stops
+  (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Training runs 1024 forests
+  for up to 24000 steps (24-step rollouts, so up to 1000 policy updates) and starts with a smaller action
+  noise (std 0.5 instead of 1). Each
   finished batch of episodes is written to `convergence.csv` in the run folder (return, spots reached,
   time to reach all, burned cells, episode length, collisions, robots that left the tile or flipped,
   mean ground-robot speed `ugv_speed`, localization error `loc_error`, ...).
@@ -334,7 +339,7 @@ links, each Carter's drone-issued goal and scanned trail, and its IMU+LiDAR posi
 | Job | Request |
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
-| `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 5 h cap (6000 steps take about 3.8 h) |
+| `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 5 h cap; training stops itself at 4.5 h |
 | `train.sh compare` / `evaluate` (`train.sh resume`) | 1 GPU (any type), 10 cores, 20 GB RAM, stops itself after 95 min; simulation only |
 | `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 45 min cap |
 | `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 2 h cap |
@@ -350,7 +355,7 @@ newer than the 580 series, and Torch's L40S nodes run driver 610. Isaac Sim 6.2 
 there, so only the video's render step uses it; training and the recording stay on 2.3.2.
 `./train.sh rtx3` checks that Isaac Sim 6.2 renders on an L40S (one frame to `logs/rtx_probe/frame.png`).
 
-Both jobs use account `torch_pr_742_tandon_advanced`. Training and the smoke test use 2048 parallel environments (each has 9 robots), which keeps GPU utilization above the 50-60 % that Torch requires.
+Both jobs use account `torch_pr_742_tandon_advanced`. Training uses 1024 parallel environments and the smoke test 2048 (each has 7 robots); `logs/gpu_<job>.csv` and the last line of the job log show the mean GPU use, which Torch expects above 50-60 %.
 Change that with `./train.sh train --num_envs 8192`. Extra arguments go straight to `train.py`.
 
 ## Local tests

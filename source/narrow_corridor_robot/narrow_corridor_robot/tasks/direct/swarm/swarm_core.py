@@ -67,6 +67,7 @@ class SwarmCore:
         self.exposed = torch.zeros_like(self.fire.intensity)
         self.ones = torch.ones_like(self.fire.intensity)
         self.goal_d = torch.full((E, NUM_UGV), float("nan"), device=dev)
+        self.in_contact = torch.zeros(E, NUM_UGV, dtype=torch.bool, device=dev)
         self.goal_prev = torch.zeros(E, NUM_UGV, 2, device=dev)
         self.wind = torch.zeros(E, 2, device=dev)
         self.known_ever = torch.zeros(E, n, n, dtype=torch.bool, device=dev)
@@ -100,7 +101,8 @@ class SwarmCore:
         self._uav_alt = torch.tensor([cfg.uav_altitude + i * cfg.uav_altitude_step for i in range(NUM_UAV)], device=dev)
         self._step_terms = {k: torch.zeros(E, device=dev) for k in ("removed", "new_hot", "approach", "collisions",
                                                                       "covered", "burnt", "fire_out", "out_of_bounds",
-                                                                      "flipped", "reached", "smoke", "monitor", "goal")}
+                                                                      "flipped", "reached", "smoke", "monitor", "goal",
+                                                                      "new_contacts", "contact")}
 
     def _origins(self) -> torch.Tensor:
         raise NotImplementedError
@@ -271,10 +273,16 @@ class SwarmCore:
         t["burnt"] = burnt - self.burnt
         self.burnt = burnt
 
-        lidar_hit = (self._lidar().min(dim=-1).values < self.cfg.collision_dist).sum(1)
+        near_tree = self._lidar().min(dim=-1).values < self.cfg.collision_dist
+        lidar_hit = near_tree.sum(1)
         pair = (ugv[:, :, None, :2] - ugv[:, None, :, :2]).norm(dim=-1)
-        pair_hit = ((pair < self.cfg.ugv_pair_dist).sum(dim=(1, 2)) - NUM_UGV) // 2
+        close = pair < self.cfg.ugv_pair_dist
+        pair_hit = (close.sum(dim=(1, 2)) - NUM_UGV) // 2
         t["collisions"] = (lidar_hit + pair_hit).float()
+        contact = near_tree | (close.sum(dim=-1) > 1)
+        t["new_contacts"] = (contact & ~self.in_contact).sum(1).float()
+        t["contact"] = contact.sum(1).float()
+        self.in_contact = contact
 
         xy = torch.cat([ugv[..., :2], uav[..., :2]], dim=1)
         t["out_of_bounds"] = (xy.abs() > TILE / 2 - 0.5).any(dim=-1).any(dim=-1).float()
@@ -409,7 +417,8 @@ class SwarmCore:
     def _get_rewards(self) -> dict[str, torch.Tensor]:
         c, t = self.cfg, self._step_terms
         team = (c.rew_suppress * t["removed"] + c.rew_detect * t["new_hot"] + c.rew_approach * t["approach"]
-                + c.rew_collision * t["collisions"] + c.rew_cover * t["covered"] + c.rew_burn * t["burnt"]
+                + c.rew_collision * t["new_contacts"] + c.rew_contact * t["contact"]
+                + c.rew_cover * t["covered"] + c.rew_burn * t["burnt"]
                 + c.rew_time + c.rew_fire_out * t["fire_out"] + c.rew_reach * t["reached"]
                 + c.rew_smoke * t["smoke"] + c.rew_monitor * t["monitor"] + c.rew_goal * t["goal"]
                 + c.rew_out_of_bounds * torch.maximum(t["out_of_bounds"], t["flipped"]))
@@ -470,6 +479,7 @@ class SwarmCore:
         self.smoke_phi[env_ids] = float("nan")
         self.reach_phi[env_ids] = float("nan")
         self.goal_d[env_ids] = float("nan")
+        self.in_contact[env_ids] = False
         lo, hi = self.cfg.wind_speed_range
         heading = torch.rand(k, device=self.device) * 2 * torch.pi
         speed = lo + (hi - lo) * torch.rand(k, device=self.device)

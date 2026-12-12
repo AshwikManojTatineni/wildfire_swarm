@@ -97,7 +97,7 @@ class SwarmEnvCfg(DirectMARLEnvCfg, SwarmParams):
 
     sim: SimulationCfg = SimulationCfg(dt=SwarmParams.physics_dt, render_interval=decimation,
                                        physx=PhysxCfg(gpu_max_rigid_patch_count=2**20))
-    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=2048, env_spacing=TILE, replicate_physics=True)
+    scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=1024, env_spacing=TILE, replicate_physics=True)
 
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",

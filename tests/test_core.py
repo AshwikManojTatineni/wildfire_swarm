@@ -130,3 +130,25 @@ def test_ray_patterns_match_isaac_lab_layout():
     lidar = core.lidar_pattern(params.LIDAR_SCAN, "cpu")
     assert lidar.shape == (180, 3)
     assert torch.allclose(lidar[0], torch.tensor([-1.0, 0.0, 0.0]), atol=1e-6)
+
+
+def test_contact_penalised_once_then_lightly():
+    host = FlatHost()
+    host.reset()
+    near = torch.full((host.num_envs, len(host.lidar_dirs), 3), float("inf"))
+    host._lidar_data = lambda i, high: (
+        (near if i == 0 else torch.full_like(near, float("inf"))),
+        host.ugv[:, i].clone(),
+    )
+    near[..., :] = 0.0
+    near[..., 0] = host.ugv[:, 0, None, 0] + 0.2
+    near[..., 1] = host.ugv[:, 0, None, 1]
+    zero = {n: torch.zeros(host.num_envs, 2) for n in [*params.UAV_NAMES, *params.UGV_NAMES]}
+    news, contacts = [], []
+    for _ in range(3):
+        host.step(zero)
+        news.append(host._step_terms["new_contacts"].clone())
+        contacts.append(host._step_terms["contact"].clone())
+    assert (news[0] >= 1).all() and (news[1] == 0).all() and (news[2] == 0).all()
+    assert all((c >= 1).all() for c in contacts)
+    assert (host._step_terms["collisions"] >= 1).all()
