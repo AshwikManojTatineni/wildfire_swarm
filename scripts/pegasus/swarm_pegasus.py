@@ -693,6 +693,7 @@ class ChaseVideo:
 def policy_runner(checkpoint: str, device: str):
     import gymnasium as gym
     import yaml
+    from skrl.envs.wrappers.torch.base import MultiAgentEnvWrapper
     from skrl.utils.runner.torch import Runner
 
     cfg = yaml.safe_load((SWARM / "agents/skrl_mappo_cfg.yaml").read_text())
@@ -702,13 +703,11 @@ def policy_runner(checkpoint: str, device: str):
     agents = [*P.UAV_NAMES, *P.UGV_NAMES]
     obs = {a: gym.spaces.Box(-np.inf, np.inf, ((P.UAV_OBS if a.startswith("uav") else P.UGV_OBS),)) for a in agents}
     state = gym.spaces.Box(-np.inf, np.inf, (NUM_UAV * P.UAV_OBS + NUM_UGV * P.UGV_OBS,))
-    env = types.SimpleNamespace(
-        num_envs=1, num_agents=len(agents), max_num_agents=len(agents), device=torch.device(device),
-        possible_agents=agents, agents=agents, observation_spaces=obs, state_spaces={a: state for a in agents},
-        action_spaces={a: gym.spaces.Box(-1.0, 1.0, (2,)) for a in agents},
-        observation_space=lambda a: obs[a], action_space=lambda a: gym.spaces.Box(-1.0, 1.0, (2,)),
-        state_space=lambda a: state, close=lambda: None,
-    )
+    env = MultiAgentEnvWrapper(types.SimpleNamespace(
+        num_envs=1, num_agents=len(agents), max_num_agents=len(agents), device=device,
+        possible_agents=agents, agents=agents, observation_spaces=obs, state_space=state,
+        action_spaces={a: gym.spaces.Box(-1.0, 1.0, (2,)) for a in agents}, close=lambda: None,
+    ))
     runner = Runner(env, cfg)
     runner.agent.load(checkpoint)
     runner.agent.set_running_mode("eval")
