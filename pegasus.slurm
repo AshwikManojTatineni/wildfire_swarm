@@ -93,6 +93,7 @@ run_method() {
   local m="$1" extra="" start=$SECONDS
   shift
   [ "$m" = policy ] && [ -n "$CKPT" ] && extra="--checkpoint '$CKPT'"
+  rm -f "$PROJECT_DIR/$RESULTS/error_$m.txt"
   in_container "$CACHE_ROOT/$m" "/isaac-sim/python.sh scripts/pegasus/swarm_pegasus.py --method '$m' \
     --seed '${SEED:-0}' --out '$RESULTS' $extra $*" > "$PROJECT_DIR/$RESULTS/log_$m.txt" 2>&1 || true
   cp "$CACHE_ROOT/$m"/kit/data/Kit/*/*/*.py.txt "$PROJECT_DIR/$RESULTS/" 2>/dev/null || true
