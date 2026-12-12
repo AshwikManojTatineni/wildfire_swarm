@@ -168,8 +168,10 @@ wildfire_swarm/
   Each ground robot earns +2 per metre it closes on the goal a UAV sent it.
   Progress terms reward a change, not a standing distance, so ending the episode early never pays.
 - **Episode end:** the fire is out, or a robot leaves its tile or flips (-100), or 60 s pass.
-- **Training stops when it converges:** every 240 steps `train.py` compares the mean episode return
-  with the best so far. After 8 checks in a row without a 2 % gain (and at least 3000 steps), it saves
+- **Training stops when it converges:** once per episode length (600 steps) `train.py` compares the
+  mean return of the episodes that ended in that window with the best so far. A whole episode per
+  window keeps the mix of early terminations and time-outs the same from check to check (a shorter
+  window swung between the two). After 4 checks in a row without a 2 % gain (and at least 3000 steps), it saves
   a checkpoint and stops (`--converge_patience`, `--converge_tol`, `--converge_min` change this). Each
   finished batch of episodes is written to `convergence.csv` in the run folder (return, spots reached,
   time to reach all, burned cells, episode length, collisions, robots that left the tile or flipped,
@@ -332,8 +334,8 @@ links, each Carter's drone-issued goal and scanned trail, and its IMU+LiDAR posi
 | Job | Request |
 | --- | --- |
 | `install.sh` | CPU only: 10 cores, 32 GB RAM, 2 h cap |
-| `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 2 h cap |
-| `train.sh compare` / `evaluate` (runs after training) | 1 GPU (any type), 10 cores, 20 GB RAM, 2 h cap; simulation only |
+| `train.sh`, `train.sh smoke` | 1 GPU (`--gres=gpu:1`, any type), 10 cores, 20 GB RAM, 5 h cap (6000 steps take about 3.8 h) |
+| `train.sh compare` / `evaluate` (`train.sh resume`) | 1 GPU (any type), 10 cores, 20 GB RAM, stops itself after 95 min; simulation only |
 | `train.sh video`, step 1 (`record`) | 1 GPU (any type), 10 cores, 20 GB RAM, 45 min cap |
 | `train.sh video`, step 2 (`render`) | 1 L40S (`--gres=gpu:l40s:1`, RT cores), 10 cores, 32 GB RAM, 2 h cap |
 | `post.slurm` (graphs, map videos, mp4 encoding) | CPU only: 10 cores, 32 GB RAM, 1.5 h cap |

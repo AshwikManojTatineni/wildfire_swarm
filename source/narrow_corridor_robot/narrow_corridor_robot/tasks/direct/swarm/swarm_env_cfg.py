@@ -9,7 +9,7 @@ from isaaclab.envs import DirectMARLEnvCfg, ViewerCfg
 from isaaclab.markers import VisualizationMarkersCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import RayCasterCfg, patterns
-from isaaclab.sim import SimulationCfg
+from isaaclab.sim import PhysxCfg, SimulationCfg
 from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg, TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
@@ -95,7 +95,8 @@ class SwarmEnvCfg(DirectMARLEnvCfg, SwarmParams):
     observation_spaces = {**{n: UAV_OBS for n in UAV_NAMES}, **{n: UGV_OBS for n in UGV_NAMES}}
     state_space = -1
 
-    sim: SimulationCfg = SimulationCfg(dt=SwarmParams.physics_dt, render_interval=decimation)
+    sim: SimulationCfg = SimulationCfg(dt=SwarmParams.physics_dt, render_interval=decimation,
+                                       physx=PhysxCfg(gpu_max_rigid_patch_count=2**20))
     scene: InteractiveSceneCfg = InteractiveSceneCfg(num_envs=2048, env_spacing=TILE, replicate_physics=True)
 
     terrain = TerrainImporterCfg(

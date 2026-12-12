@@ -44,8 +44,10 @@ parser.add_argument(
     choices=["AMP", "PPO", "IPPO", "MAPPO"],
     help="The RL algorithm used for training the skrl agent.",
 )
-parser.add_argument("--converge_every", type=int, default=240, help="Env steps between convergence checks.")
-parser.add_argument("--converge_patience", type=int, default=8, help="Checks without improvement before stopping.")
+parser.add_argument("--converge_every", type=int, default=None,
+                    help="Env steps between convergence checks (default: one episode, so every check sees the same mix of "
+                         "early terminations and time-outs).")
+parser.add_argument("--converge_patience", type=int, default=4, help="Checks without improvement before stopping.")
 parser.add_argument("--converge_tol", type=float, default=0.02, help="Relative improvement that counts as progress.")
 parser.add_argument("--converge_min", type=int, default=3000, help="Train at least this many env steps.")
 parser.add_argument(
@@ -211,9 +213,10 @@ def watch_convergence(env, log_dir: str) -> None:
     base, step = env.unwrapped, env.step
     path = os.path.join(log_dir, "convergence.csv")
     state = {"t": 0, "seen": 0, "best": -float("inf"), "stale": 0, "start": time.time(), "header": None}
+    every = args_cli.converge_every or int(base.max_episode_length)
 
     def recent_return() -> float | None:
-        rows = [r for r in base.episode_log if r["step"] > state["t"] - args_cli.converge_every]
+        rows = [r for r in base.episode_log if r["step"] > state["t"] - every]
         total = sum(r["episodes"] for r in rows)
         return sum(r["return"] * r["episodes"] for r in rows) / total if total else None
 
@@ -230,7 +233,7 @@ def watch_convergence(env, log_dir: str) -> None:
                 for row in new:
                     row = {**row, "wall_s": round(time.time() - state["start"], 1)}
                     f.write(",".join(str(row[k]) for k in state["header"]) + "\n")
-        if state["t"] % args_cli.converge_every == 0:
+        if state["t"] % every == 0:
             value = recent_return()
             if value is not None:
                 best = state["best"]
