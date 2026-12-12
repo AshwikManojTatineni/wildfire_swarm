@@ -51,7 +51,7 @@ done
 
 NODE_TMP="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
 CACHE_ROOT="$NODE_TMP/isaac62-$SLURM_JOB_ID"
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$CACHE_ROOT"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$CACHE_ROOT"' EXIT
 
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 30 \
