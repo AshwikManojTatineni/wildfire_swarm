@@ -1,4 +1,4 @@
-# Narrow Corridor High Speed Robot: wildfire swarm in Isaac Lab
+# Heterogeneous Multi-Robot: wildfire swarm in Isaac Lab
 
 Three thermal UAVs and six ground robots work as a team in a dense generated forest. Fire zones
 ignite at random places around the forest. The UAVs search for hotspots and the ground robots drive
