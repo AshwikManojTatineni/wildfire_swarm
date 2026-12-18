@@ -6,9 +6,20 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
-GRID = 0.5
-ROBOT_R = 0.15
-INFLATE = 0.25
+GRID = 0.25
+ROBOT_R = 0.45
+CLEARANCE = 0.4
+UNKNOWN_COST = 2.0
+TRAIL_LEN = 16
+TRAIL_STEP = 0.75
+TRAIL_DISCOUNT = 0.5
+MATE_R = 0.45
+STUCK_STEPS = 30
+STUCK_MOVE = 0.3
+BLOCK_R = 0.4
+BLOCK_STEPS = 100
+BACK_STEPS = 8
+BACK_SPEED = 0.4
 K_TARGETS = 8
 MONITOR_AGE = 20.0
 EDGE = 2.0
@@ -16,6 +27,14 @@ MASS_PER_ROBOT = 1.5
 UNSEEN = 1.2
 SEEK_HOLD = 30
 FENCE = 1.5
+SPOT_WEIGHT = 2.0
+FIRE_FLOOR = 0.5
+KEEP_RADIUS = 3.0
+KEEP_GAIN = 2.5
+ENGAGE_R = 3.0
+STANDOFF = 1.5
+ENTRY_GAP = 1.5
+FIRE_COST = 4.0
 
 METHODS = {
     "apf": "Artificial potential field",
@@ -47,6 +66,12 @@ class Team:
     goal_ok: torch.Tensor | None = None
     uav_heat: torch.Tensor | None = None
     uav_age: torch.Tensor | None = None
+    risk: torch.Tensor | None = None
+    free: torch.Tensor | None = None
+    trail: torch.Tensor | None = None
+    trail_ok: torch.Tensor | None = None
+    help: torch.Tensor | None = None
+    help_ok: torch.Tensor | None = None
 
 
 @dataclass
@@ -67,9 +92,118 @@ def occupancy(trees: torch.Tensor, tile: float) -> torch.Tensor:
     return occ
 
 
-def inflate(occ: torch.Tensor) -> torch.Tensor:
-    k = 2 * int(math.floor((ROBOT_R + INFLATE) / GRID)) + 1
-    return F.max_pool2d(occ.float().unsqueeze(1), k, 1, k // 2).squeeze(1) > 0
+def inflate(occ: torch.Tensor, radius: float = CLEARANCE) -> torch.Tensor:
+    k = int(math.floor(radius / GRID))
+    r = torch.arange(-k, k + 1, device=occ.device, dtype=torch.float32) * GRID
+    disk = (torch.hypot(r[:, None], r[None]) <= radius + 1e-6).float()[None, None]
+    return F.conv2d(occ.float().unsqueeze(1), disk, padding=k).squeeze(1) > 0
+
+
+def step_cost(occ: torch.Tensor, free: torch.Tensor | None) -> torch.Tensor:
+    if free is None:
+        return torch.ones(occ.shape, device=occ.device)
+    return 1.0 + UNKNOWN_COST * (~free & ~occ).float()
+
+
+def wavefront(blocked: torch.Tensor, goal: torch.Tensor, cost: torch.Tensor, iters: int) -> torch.Tensor:
+    m = goal.shape[-1]
+    big = 1e6
+    blocked = blocked & ~goal
+    dist = torch.where(goal, torch.zeros(goal.shape, device=goal.device), torch.full(goal.shape, big,
+                                                                                    device=goal.device))
+    shifts = [(di, dj, GRID * math.hypot(di, dj)) for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj]
+    for _ in range(iters):
+        pad = F.pad(dist, (1, 1, 1, 1), value=big)
+        best = dist
+        for di, dj, w in shifts:
+            best = torch.minimum(best, pad[..., 1 + di:1 + di + m, 1 + dj:1 + dj + m] + w * cost)
+        new = torch.where(blocked, torch.full_like(best, big), best)
+        if torch.equal(new, dist):
+            break
+        dist = new
+    return dist
+
+
+def goal_mask(goals: torch.Tensor, m: int, tile: float) -> torch.Tensor:
+    idx = cell_of(goals, m, tile)
+    mask = torch.zeros(*goals.shape[:2], m, m, dtype=torch.bool, device=goals.device)
+    e = torch.arange(goals.shape[0], device=goals.device)[:, None].expand(-1, goals.shape[1])
+    g = torch.arange(goals.shape[1], device=goals.device)[None].expand(goals.shape[0], -1)
+    mask[e, g, idx[..., 0], idx[..., 1]] = True
+    return F.max_pool2d(mask.float(), 3, 1, 1) > 0
+
+
+def fire_cost(fire: torch.Tensor | None, m: int) -> torch.Tensor | float:
+    if fire is None:
+        return 1.0
+    k = m // fire.shape[-1]
+    hot = (fire > 0).repeat_interleave(k, dim=-2).repeat_interleave(k, dim=-1)
+    return 1.0 + (FIRE_COST - 1.0) * hot.float()
+
+
+def trails(occ: torch.Tensor, free: torch.Tensor | None, starts: torch.Tensor, goals: torch.Tensor, tile: float,
+           length: int = TRAIL_LEN, spacing: float = TRAIL_STEP,
+           fire: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    m = occ.shape[-1]
+    blocked = inflate(occ)[:, None].expand(-1, goals.shape[1], -1, -1)
+    cost = (step_cost(occ, free) * fire_cost(fire, m))[:, None]
+    field = wavefront(blocked, goal_mask(goals, m, tile), cost, 3 * m)
+    c = (torch.arange(m, device=occ.device, dtype=torch.float32) + 0.5) * GRID - tile / 2
+    grid = torch.stack(torch.meshgrid(c, c, indexing="ij"), dim=-1)
+    idx = cell_of(starts, m, tile)
+    start_val = grid_lookup(field, idx)
+    moves = torch.tensor([(di, dj) for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj], device=occ.device)
+    pts = torch.zeros(*starts.shape[:2], length, 2, device=occ.device)
+    run = torch.zeros(starts.shape[:2], device=occ.device)
+    slot = torch.zeros(starts.shape[:2], dtype=torch.long, device=occ.device)
+    prev = starts.clone()
+    for _ in range(3 * m):
+        nb = (idx[..., None, :] + moves).clamp(0, m - 1)
+        val = grid_lookup(field, nb)
+        best, j = val.min(dim=-1)
+        here = grid_lookup(field, idx)
+        go = best < here
+        idx = torch.where(go.unsqueeze(-1), nb.gather(2, j[..., None, None].expand(-1, -1, 1, 2)).squeeze(2), idx)
+        xy = grid[idx[..., 0], idx[..., 1]]
+        run = run + (xy - prev).norm(dim=-1)
+        prev = xy
+        drop = go & (run >= spacing) & (slot < length)
+        e, p = drop.nonzero(as_tuple=True)
+        pts[e, p, slot[e, p]] = xy[e, p]
+        slot = slot + drop.long()
+        run = torch.where(drop, torch.zeros_like(run), run)
+        if not go.any():
+            break
+    end = torch.where((slot < length).unsqueeze(-1), goals, pts[:, :, -1])
+    fill = torch.arange(length, device=occ.device)[None, None] >= slot.unsqueeze(-1)
+    pts = torch.where(fill.unsqueeze(-1), end.unsqueeze(2), pts)
+    return pts, start_val < 1e5
+
+
+def trail_corridor(trail: torch.Tensor | None, ok: torch.Tensor | None, goal: torch.Tensor, m: int,
+                   tile: float, width: int = 2) -> torch.Tensor | None:
+    if trail is None or ok is None:
+        return None
+    pts = torch.cat([trail, goal.unsqueeze(2)], dim=2)
+    a, b = pts[:, :, :-1], pts[:, :, 1:]
+    s = torch.linspace(0.0, 1.0, 8, device=goal.device)[:, None]
+    line = (a.unsqueeze(3) + (b - a).unsqueeze(3) * s).flatten(2, 3)
+    idx = cell_of(line, m, tile)
+    mask = torch.zeros(*goal.shape[:2], m * m, device=goal.device)
+    mask.scatter_(2, idx[..., 0] * m + idx[..., 1], 1.0)
+    k = 2 * width + 1
+    mask = F.max_pool2d(mask.view(*goal.shape[:2], m, m), k, 1, width) > 0
+    toward = (trail[:, :, -1] - goal).norm(dim=-1) < (trail[:, :, 0] - goal).norm(dim=-1)
+    return mask & (ok & toward)[..., None, None]
+
+
+def teammates_grid(xy: torch.Tensor, grid: torch.Tensor, radius: float = MATE_R) -> torch.Tensor:
+    d = (grid[None, None] - xy[:, :, None, None]).norm(dim=-1)
+    disc = d < radius
+    n = xy.shape[1]
+    other = ~torch.eye(n, dtype=torch.bool, device=xy.device)
+    mates = (other[None, :, :, None, None] & disc[:, None]).any(dim=2)
+    return mates & ~(d < radius + 0.1)
 
 
 def cell_of(xy: torch.Tensor, m: int, tile: float) -> torch.Tensor:
@@ -108,19 +242,43 @@ def section_centers(tile: float, sections: int, device) -> torch.Tensor:
 
 
 def allocate(xy: torch.Tensor, tgt: torch.Tensor, weight: torch.Tensor, valid: torch.Tensor,
-             previous: torch.Tensor | None = None) -> torch.Tensor:
+             keep: torch.Tensor | None = None, fixed: torch.Tensor | None = None,
+             dist: torch.Tensor | None = None) -> torch.Tensor:
     e, n, k = xy.shape[0], xy.shape[1], tgt.shape[1]
-    d = (xy[:, :, None] - tgt[:, None]).norm(dim=-1)
+    d = (xy[:, :, None] - tgt[:, None]).norm(dim=-1) if dist is None else dist
+    d = torch.where(torch.isfinite(d), d, (xy[:, :, None] - tgt[:, None]).norm(dim=-1))
     base = weight[:, None] / (d + 2.0)
-    if previous is not None:
-        keep = (previous[:, :, None] - tgt[:, None]).norm(dim=-1) < 2.0
-        base = torch.where(keep, 1.5 * base, base)
+    reach = d
+    if keep is not None:
+        base = torch.where(keep, KEEP_GAIN * base, base)
+        reach = torch.where(keep, d - KEEP_RADIUS, d)
     w = torch.where(valid, weight, torch.zeros_like(weight))
     share = (n * w / w.sum(dim=1, keepdim=True).clamp(min=1e-6)).floor()
     cap = torch.minimum(share, (w / MASS_PER_ROBOT).ceil()).clamp(min=1.0)
     out = torch.full((e, n), -1, dtype=torch.long, device=xy.device)
     load = torch.zeros(e, k, device=xy.device)
     rows = torch.arange(e, device=xy.device)
+    if fixed is not None:
+        at = fixed.clamp(min=0)
+        near = torch.where(fixed >= 0, d.gather(2, at.unsqueeze(-1)).squeeze(-1), torch.full_like(d[..., 0], float("inf")))
+        for _ in range(n):
+            room = (load.gather(1, at) < cap.gather(1, at)) & (out < 0)
+            best, i = torch.where(room, near, torch.full_like(near, float("inf"))).min(dim=1)
+            ok = torch.isfinite(best)
+            if not ok.any():
+                break
+            out[rows[ok], i[ok]] = at[rows[ok], i[ok]]
+            load[rows[ok], at[rows[ok], i[ok]]] += 1
+    for _ in range(n):
+        need = valid & (load == 0)
+        cost = torch.where(need[:, None] & (out[..., None] < 0), reach, torch.full_like(reach, float("inf")))
+        best, flat = cost.flatten(1).min(dim=1)
+        ok = torch.isfinite(best)
+        if not ok.any():
+            break
+        i, j = flat // k, flat % k
+        out[rows[ok], i[ok]] = j[ok]
+        load[rows[ok], j[ok]] += 1
     for _ in range(n):
         score = base / (1.0 + load[:, None]) ** 2
         free = valid & (load < cap)
@@ -148,19 +306,73 @@ def explore_goals(xy: torch.Tensor, cover: torch.Tensor, tile: float) -> torch.T
     return goals
 
 
+def fire_members(priority: torch.Tensor, centers: torch.Tensor, tgt: torch.Tensor,
+                 valid: torch.Tensor) -> torch.Tensor:
+    cells = centers.view(-1, 2)
+    dk = (cells[None, :, None] - tgt[:, None]).norm(dim=-1)
+    dk = torch.where(valid[:, None], dk, torch.full_like(dk, float("inf")))
+    near, owner = dk.min(dim=-1)
+    owned = (priority.flatten(1) > 0) & (near < 5.0)
+    k = torch.arange(tgt.shape[1], device=tgt.device)
+    return owned[..., None] & (owner[..., None] == k)
+
+
+def edge_distance(xy: torch.Tensor, cells: torch.Tensor, member: torch.Tensor) -> torch.Tensor:
+    d = (xy[:, :, None] - cells[None, None]).norm(dim=-1)
+    d = torch.where(member[:, None], d[..., None], torch.full_like(d[..., None], float("inf")))
+    return d.min(dim=2).values
+
+
+def fire_goals(priority: torch.Tensor, centers: torch.Tensor, xy: torch.Tensor,
+               previous: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    tgt, w, valid = fire_targets(priority, centers)
+    cells = centers.view(-1, 2)
+    member = fire_members(priority, centers, tgt, valid)
+    dist = edge_distance(xy, cells, member)
+    near, k = dist.min(dim=-1)
+    fixed = torch.where(near < ENGAGE_R, k, torch.full_like(k, -1))
+    keep = None if previous is None else edge_distance(previous, cells, member) < KEEP_RADIUS
+    assign = allocate(xy, tgt, w, valid, keep, fixed, dist)
+    return entry_points(xy, assign, cells, member, tgt, tile_of(centers)), assign
+
+
 def dispatch(priority: torch.Tensor, centers: torch.Tensor, ugv_xy: torch.Tensor,
              previous: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    tgt, w, valid = fire_targets(priority, centers)
-    assign = allocate(ugv_xy, tgt, w, valid, previous)
-    goal = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
+    goal, assign = fire_goals(priority, centers, ugv_xy, previous)
     return goal, assign >= 0
 
 
+def entry_points(xy: torch.Tensor, assign: torch.Tensor, cells: torch.Tensor, member: torch.Tensor,
+                 tgt: torch.Tensor, tile: float) -> torch.Tensor:
+    e, n = assign.shape
+    rows = torch.arange(e, device=xy.device)
+    goal = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2)).clone()
+    mine = member.gather(2, assign.clamp(min=0)[:, None].expand(-1, cells.shape[0], -1)).transpose(1, 2)
+    mine = mine & (assign >= 0)[..., None]
+    dc = (xy[:, :, None] - cells[None, None]).norm(dim=-1)
+    dc = torch.where(mine, dc, torch.full_like(dc, float("inf")))
+    order = dc.min(dim=-1).values.argsort(dim=1)
+    taken = torch.zeros(e, cells.shape[0], dtype=torch.bool, device=xy.device)
+    half = tile / 2 - EDGE / 2
+    for r in range(n):
+        i = order[:, r]
+        cand = mine[rows, i]
+        free = cand & ~taken
+        use = torch.where(free.any(-1, keepdim=True), free, cand)
+        c = torch.where(use, dc[rows, i], torch.full_like(dc[rows, i], float("inf"))).argmin(dim=-1)
+        has = use.any(-1)
+        at = cells[c]
+        away = xy[rows, i] - at
+        dist = away.norm(dim=-1, keepdim=True)
+        stand = at + away / dist.clamp(min=1e-6) * dist.clamp(max=STANDOFF)
+        goal[rows, i] = torch.where(has.unsqueeze(-1), stand.clamp(-half, half), goal[rows, i])
+        taken |= has.unsqueeze(-1) & ((cells[None] - at[:, None]).norm(dim=-1) < ENTRY_GAP)
+    return goal
+
+
 def ugv_goals(team: Team, previous: torch.Tensor | None = None):
-    tgt, w, valid = fire_targets(team.priority, team.centers)
-    assign = allocate(team.ugv_xy, tgt, w, valid, previous)
+    chosen, assign = fire_goals(team.priority, team.centers, team.ugv_xy, previous)
     explore = explore_goals(team.ugv_xy, team.cover, team.tile)
-    chosen = tgt.gather(1, assign.clamp(min=0).unsqueeze(-1).expand(-1, -1, 2))
     goals = torch.where((assign >= 0).unsqueeze(-1), chosen, explore)
     if team.goal is not None:
         goals = torch.where(team.goal_ok.unsqueeze(-1), team.goal, goals)
@@ -173,7 +385,7 @@ def monitor_value(heat: torch.Tensor, age: torch.Tensor, unknown: float = 0.2) -
     stale = (age / MONITOR_AGE).clamp(0.0, 1.0)
     fire = torch.where(heat > 0.1, heat, torch.zeros_like(heat))
     unseen = (age > 10 * MONITOR_AGE).float() * UNSEEN
-    return stale * (unknown + 4.0 * fire) + unseen
+    return stale * unknown + 4.0 * fire * stale.clamp(min=FIRE_FLOOR) + unseen
 
 
 def geofence(xy: torch.Tensor, v: torch.Tensor, half: float, margin: float = FENCE) -> torch.Tensor:
@@ -184,28 +396,59 @@ def geofence(xy: torch.Tensor, v: torch.Tensor, half: float, margin: float = FEN
 
 
 def uav_goals(team: Team, previous: torch.Tensor | None = None, spacing: float = 6.0, block: int = 5,
-              keep: float = 1.5) -> torch.Tensor:
+              keep: float = 3.0) -> torch.Tensor:
     heat = team.uav_heat if team.uav_heat is not None else team.heat
     age = team.uav_age if team.uav_age is not None else torch.full_like(heat, MONITOR_AGE)
-    value = F.avg_pool2d(monitor_value(heat, age).unsqueeze(1), block, 1, block // 2,
+    value = monitor_value(heat, age)
+    if team.risk is not None:
+        value = value + SPOT_WEIGHT * team.risk * (age / MONITOR_AGE).clamp(0.0, 1.0)
+    value = F.avg_pool2d(value.unsqueeze(1), block, 1, block // 2,
                          count_include_pad=False).squeeze(1).flatten(1)
     pts = team.centers.view(-1, 2)
     half = team.tile / 2 - EDGE
     inside = (pts.abs() <= half).all(-1)
     value = torch.where(inside, value, torch.zeros_like(value))
     goals = torch.zeros_like(team.uav_xy)
-    for i in range(team.uav_xy.shape[1]):
-        d = (team.uav_xy[:, i, None] - pts[None]).norm(dim=-1)
-        score = value / (d + 4.0)
-        if previous is not None:
-            here = (team.uav_xy[:, i] - previous[:, i]).norm(dim=-1, keepdim=True) > 1.5
-            near = (pts[None] - previous[:, i, None]).norm(dim=-1) < spacing / 2
-            score = torch.where(near & here, keep * score, score)
-        j = score.argmax(dim=1)
-        goals[:, i] = pts[j]
+    e, u, p = team.uav_xy.shape[0], team.uav_xy.shape[1], pts.shape[0]
+    d = (team.uav_xy[:, :, None] - pts[None, None]).norm(dim=-1)
+    bonus = torch.ones_like(d)
+    if previous is not None:
+        here = (team.uav_xy - previous).norm(dim=-1, keepdim=True) > 1.5
+        near = (pts[None, None] - previous[:, :, None]).norm(dim=-1) < spacing / 2
+        bonus = torch.where(near & here, torch.full_like(d, keep), bonus)
+    free = torch.ones(e, u, dtype=torch.bool, device=d.device)
+    rows = torch.arange(e, device=d.device)
+    for _ in range(u):
+        score = value[:, None] / (d + 4.0) * bonus
+        score = torch.where(free.unsqueeze(-1), score, torch.full_like(score, -1.0))
+        flat = score.flatten(1).argmax(dim=1)
+        i, j = flat // p, flat % p
+        goals[rows, i] = pts[j]
+        free[rows, i] = False
         near = (pts[None] - pts[j][:, None]).norm(dim=-1) < spacing
         value = torch.where(near, torch.zeros_like(value), value)
     return goals
+
+
+def help_goals(uav_xy: torch.Tensor, help: torch.Tensor | None, ok: torch.Tensor | None,
+               helpers: int = 1) -> tuple[torch.Tensor, torch.Tensor]:
+    goal = uav_xy.clone()
+    busy = torch.zeros(uav_xy.shape[:2], dtype=torch.bool, device=uav_xy.device)
+    if help is None or ok is None:
+        return goal, busy
+    e, u = uav_xy.shape[:2]
+    rows = torch.arange(e, device=uav_xy.device)
+    d = (uav_xy[:, :, None] - help[:, None]).norm(dim=-1)
+    open_ = ok.clone()
+    for _ in range(min(helpers, u)):
+        cost = torch.where(~busy[..., None] & open_[:, None], d, torch.full_like(d, float("inf")))
+        best, flat = cost.flatten(1).min(dim=1)
+        go = torch.isfinite(best)
+        i, j = flat // help.shape[1], flat % help.shape[1]
+        goal[rows[go], i[go]] = help[rows[go], j[go]]
+        busy[rows[go], i[go]] = True
+        open_[rows[go], j[go]] = False
+    return goal, busy
 
 
 def smoke_goal(team: Team, smell: float = 0.05, slope: float = 0.02, step: float = 4.0, radius: float = 4.0):
@@ -249,17 +492,31 @@ class Planner:
         self.window = torch.stack(torch.meshgrid(r, r, indexing="ij"), dim=-1).view(-1, 2)
         self.field = None
         self.goals = None
+        self.final = None
+        self.anchor = None
+        self.still = None
+        self.block = None
+        self.back = None
+        self.stuck_events = 0
         self.assign = None
         self.nodes = None
 
     def act(self, team: Team) -> tuple[torch.Tensor, torch.Tensor]:
         self.sensed = team.occ | self.border
         self.occ = inflate(self.sensed)
+        self.cost = step_cost(team.occ, team.free) * fire_cost(team.priority, self.m)
         self.safe = F.max_pool2d(self.sensed.float().unsqueeze(1), 3, 1, 1).squeeze(1) > 0
         if self.method == "prm" and self.nodes is None:
             self._build_roadmap(self.seed)
-        if self.count % self.replan_every == 0 or self.goals is None:
-            self.goals, self.assign = ugv_goals(team, self.goals)
+        stuck = self._watch(team)
+        if self.count % self.replan_every == 0 or self.goals is None or bool(stuck):
+            self.final, self.assign = ugv_goals(team, self.final)
+            self.goals = self.final
+            corridor = trail_corridor(team.trail, team.trail_ok, self.final, self.m, self.tile)
+            self.ugv_cost = self.cost[:, None].expand(-1, self.goals.shape[1], -1, -1)
+            if corridor is not None:
+                self.ugv_cost = torch.where(corridor, self.ugv_cost * TRAIL_DISCOUNT, self.ugv_cost)
+            self.ugv_block = self.occ[:, None] | teammates_grid(team.ugv_xy, self.grid_xy) | (self.block > 0)
             if self.method in ("harmonic", "dijkstra", "dijkstra_rvo", "dwa", "consensus"):
                 self.field = (self._harmonic(self.goals) if self.method == "harmonic"
                               else self._wavefront(self.goals))
@@ -279,6 +536,16 @@ class Planner:
         self.uav_goal = self._uav_plan(team)
         uav = uav_velocity(team, self.lim, goals=self.uav_goal) / self.lim.uav_speed
         ugv = self._fence_ugv(team, ugv)
+        head = torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
+        behind = cell_of(team.ugv_xy - 0.6 * head, self.m, self.tile)
+        wall = grid_lookup(self.sensed[:, None].expand(-1, behind.shape[1], -1, -1), behind[..., None, :])
+        wall = wall.squeeze(-1).bool()
+        reverse = torch.stack([torch.where(wall, torch.zeros_like(wall, dtype=ugv.dtype),
+                                           torch.full_like(wall, -BACK_SPEED, dtype=ugv.dtype)),
+                               torch.where(wall, torch.ones_like(wall, dtype=ugv.dtype),
+                                           torch.zeros_like(wall, dtype=ugv.dtype))], dim=-1)
+        ugv = torch.where((self.back > 0).unsqueeze(-1), reverse, ugv)
+        self.back = (self.back - 1).clamp(min=0)
         return ugv.clamp(-1, 1), uav.clamp(-1, 1)
 
     def _uav_plan(self, team: Team) -> torch.Tensor:
@@ -291,7 +558,9 @@ class Planner:
         arrived = (self.seek_goal - team.uav_xy).norm(dim=-1) < 1.0
         self.seek_left = torch.where(arrived & ~seek, torch.zeros_like(self.seek_left), self.seek_left)
         sweep = uav_goals(team, self.uav_goal)
-        return torch.where((self.seek_left > 0).unsqueeze(-1), self.seek_goal, sweep)
+        goal = torch.where((self.seek_left > 0).unsqueeze(-1), self.seek_goal, sweep)
+        assist, busy = help_goals(team.uav_xy, team.help, team.help_ok)
+        return torch.where(busy.unsqueeze(-1), assist, goal)
 
     def _fence_ugv(self, team: Team, ugv: torch.Tensor) -> torch.Tensor:
         heading = torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
@@ -316,7 +585,7 @@ class Planner:
         rel = xy[:, :, None] - self.grid_xy[cells[..., 0], cells[..., 1]]
         dist = (rel.norm(dim=-1) - GRID / 2).clamp(min=0.05)
         on = (dist < d0) & occupied
-        mag = torch.where(on, eta * (1.0 / dist - 1.0 / d0) / dist**2, torch.zeros_like(dist))
+        mag = torch.where(on, eta * (GRID / 0.5) ** 2 * (1.0 / dist - 1.0 / d0) / dist**2, torch.zeros_like(dist))
         push = (mag.unsqueeze(-1) * rel / rel.norm(dim=-1, keepdim=True).clamp(min=1e-6)).sum(dim=2)
         return push + self._separation(xy, 0.8, 0.4)
 
@@ -336,36 +605,40 @@ class Planner:
         return self._attract(team.ugv_xy, self.goals) + self._repulsion(team.ugv_xy)
 
     def _goal_mask(self, goals: torch.Tensor) -> torch.Tensor:
-        idx = cell_of(goals, self.m, self.tile)
-        mask = torch.zeros(goals.shape[0], goals.shape[1], self.m, self.m, dtype=torch.bool, device=goals.device)
-        e = torch.arange(goals.shape[0], device=goals.device)[:, None].expand(-1, goals.shape[1])
-        g = torch.arange(goals.shape[1], device=goals.device)[None].expand(goals.shape[0], -1)
-        mask[e, g, idx[..., 0], idx[..., 1]] = True
-        return F.max_pool2d(mask.float(), 3, 1, 1) > 0
+        return goal_mask(goals, self.m, self.tile)
 
     def _wavefront(self, goals: torch.Tensor, iters: int | None = None) -> torch.Tensor:
-        iters = iters or 2 * self.m
         goal = self._goal_mask(goals)
-        blocked = self.occ[:, None].expand_as(goal) & ~goal
-        big = 1e6
-        dist = torch.where(goal, torch.zeros_like(goal, dtype=torch.float32), torch.full(goal.shape, big,
-                                                                                          device=goals.device))
-        shifts = [(di, dj, GRID * math.hypot(di, dj)) for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj]
-        for _ in range(iters):
-            pad = F.pad(dist, (1, 1, 1, 1), value=big)
-            best = dist
-            for di, dj, w in shifts:
-                best = torch.minimum(best, pad[..., 1 + di:1 + di + self.m, 1 + dj:1 + dj + self.m] + w)
-            new = torch.where(blocked, torch.full_like(best, big), best)
-            if torch.equal(new, dist):
-                break
-            dist = new
-        return dist
+        return wavefront(self.ugv_block, goal, self.ugv_cost, iters or 3 * self.m)
+
+    def _watch(self, team: Team) -> torch.Tensor:
+        xy = team.ugv_xy
+        if self.anchor is None or self.anchor.shape != xy.shape:
+            self.anchor = xy.clone()
+            self.still = torch.zeros(xy.shape[:2], dtype=torch.long, device=xy.device)
+            self.block = torch.zeros(*xy.shape[:2], self.m, self.m, dtype=torch.long, device=xy.device)
+            self.back = torch.zeros(xy.shape[:2], dtype=torch.long, device=xy.device)
+            return torch.zeros((), dtype=torch.bool, device=xy.device)
+        self.block = (self.block - 1).clamp(min=0)
+        moved = (xy - self.anchor).norm(dim=-1) > STUCK_MOVE
+        self.anchor = torch.where(moved.unsqueeze(-1), xy, self.anchor)
+        self.still = torch.where(moved, torch.zeros_like(self.still), self.still + 1)
+        far = (self.final - xy).norm(dim=-1) > 2.0 if self.final is not None else torch.zeros_like(moved)
+        stuck = (self.still >= STUCK_STEPS) & far
+        if stuck.any():
+            ahead = xy + 0.6 * torch.stack([torch.cos(team.ugv_yaw), torch.sin(team.ugv_yaw)], dim=-1)
+            disc = (self.grid_xy[None, None] - ahead[:, :, None, None]).norm(dim=-1) < BLOCK_R
+            self.block = torch.where(stuck[..., None, None] & disc, torch.full_like(self.block, BLOCK_STEPS),
+                                     self.block)
+            self.still = torch.where(stuck, torch.zeros_like(self.still), self.still)
+            self.back = torch.where(stuck, torch.full_like(self.back, BACK_STEPS), self.back)
+            self.stuck_events += int(stuck.sum())
+        return stuck.any()
 
     def _harmonic(self, goals: torch.Tensor, iters: int | None = None) -> torch.Tensor:
         iters = iters or 6 * self.m
         goal = self._goal_mask(goals)
-        wall = self.occ[:, None].expand_as(goal) & ~goal
+        wall = self.ugv_block & ~goal
         psi = goal.double()
         for _ in range(iters):
             psi = F.avg_pool2d(F.pad(psi, (1, 1, 1, 1)), 3, 1, 0) * 9 / 8 - psi / 8
@@ -393,7 +666,8 @@ class Planner:
                 xy = self.grid_xy[nb[..., 0].clamp(0, self.m - 1), nb[..., 1].clamp(0, self.m - 1)]
                 best_xy = torch.where(better.unsqueeze(-1), xy, best_xy)
         near = (self.goals - team.ugv_xy).norm(dim=-1, keepdim=True) < 1.0
-        aim = torch.where(near, self.goals, best_xy)
+        lost = (grid_lookup(own, idx) >= 1e5).unsqueeze(-1)
+        aim = torch.where(near | lost, self.goals, best_xy)
         return self._attract(team.ugv_xy, aim)
 
     def _harmonic_v(self, team: Team) -> torch.Tensor:
@@ -456,7 +730,7 @@ class Planner:
         cost = goal_cost - start[..., None] - 0.2 * clear.clamp(max=1.0) - 0.1 * vv + crash * 1e3 + 5.0 * close
         cost = cost + (clear < 2 * ROBOT_R + 0.1) * 1e3
         best = cost.argmin(dim=2)
-        near = (self.goals - team.ugv_xy).norm(dim=-1) < 1.0
+        near = (self.final - team.ugv_xy).norm(dim=-1) < 1.0
         out = torch.stack([vv[best] / self.lim.ugv_speed, ww[best] / self.lim.ugv_yaw_rate], dim=-1)
         return torch.where(near.unsqueeze(-1), torch.zeros_like(out), out)
 

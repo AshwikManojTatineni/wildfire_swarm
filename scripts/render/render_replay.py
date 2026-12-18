@@ -473,11 +473,12 @@ def main():
                                         for k in ("uav_pos", "uav_quat", "uav_joint"))
         uavs = [Articulation(CRAZYFLIE_CFG.replace(prim_path=f"/World/UAV_{i}", spawn=cf2x))
                 for i in range(uav_pos.shape[1])]
-        jetbot = ArticulationCfg(
-            spawn=sim_utils.UsdFileCfg(usd_path=f"{robots}/NVIDIA/Jetbot/jetbot.usd", activate_contact_sensors=False),
-            actuators={"wheels": ImplicitActuatorCfg(joint_names_expr=[".*_wheel_joint"], stiffness=0.0, damping=None)},
+        carter = ArticulationCfg(
+            spawn=sim_utils.UsdFileCfg(usd_path=f"{robots}/NVIDIA/NovaCarter/nova_carter.usd",
+                                       activate_contact_sensors=False),
+            actuators={"joints": ImplicitActuatorCfg(joint_names_expr=["joint_.*"], stiffness=None, damping=None)},
         )
-        ugvs = [Articulation(jetbot.replace(prim_path=f"/World/UGV_{i}")) for i in range(rp["ugv_pos"].shape[1])]
+        ugvs = [Articulation(carter.replace(prim_path=f"/World/UGV_{i}")) for i in range(rp["ugv_pos"].shape[1])]
 
         renderer = renderer_cfg()
         camera = make_camera("/World/Main", args_cli.height, args_cli.width, FOCAL, renderer)

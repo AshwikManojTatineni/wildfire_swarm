@@ -29,7 +29,7 @@ def test_every_method_moves_the_team_towards_fire(trees, method):
     start = sim.ugv_xy.clone()
     for _ in range(150):
         ugv, uav = planner.act(sim.team())
-        assert ugv.shape == (2, 6, 2) and uav.shape == (2, 3, 2)
+        assert ugv.shape == (2, ks.CFG["NUM_UGV"], 2) and uav.shape == (2, ks.CFG["NUM_UAV"], 2)
         assert ugv.abs().max() <= 1.0 + 1e-5 and uav.abs().max() <= 1.0 + 1e-5
         sim.step(ugv, uav)
     assert (sim.ugv_xy - start).norm(dim=-1).mean() > 3.0

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
 
 
 def lidar_ranges(hits_w: torch.Tensor, pos_w: torch.Tensor, max_dist: float) -> torch.Tensor:
@@ -31,10 +32,48 @@ def pool_grid(values: torch.Tensor, out: int) -> torch.Tensor:
     return pooled.reshape(*values.shape[:-1], out * out)
 
 
-def aerial_obstacles(hits_w: torch.Tensor, origins: torch.Tensor, ground_z_max: float):
-    local = hits_w - origins.unsqueeze(1)
-    ok = torch.isfinite(local).all(-1) & (local[..., 2] >= ground_z_max)
-    return torch.nan_to_num(local[..., :2]), ok
+def thermal_evidence(local: torch.Tensor, ground_z_max: float, seen: torch.Tensor):
+    ok = torch.isfinite(local).all(-1) & seen
+    xy = torch.nan_to_num(local[..., :2], posinf=1e6, neginf=-1e6)
+    top = ok & (local[..., 2] >= ground_z_max)
+    return xy, top, ok & ~top
+
+
+def lidar_evidence(xy: torch.Tensor, ranges: torch.Tensor, angles: torch.Tensor, solid: torch.Tensor, far: float,
+                   cell: float, every: int = 2):
+    r, a, s = ranges[..., ::every], angles[..., ::every], solid[..., ::every]
+    d = torch.stack([torch.cos(a), torch.sin(a)], dim=-1)
+    hit = xy.unsqueeze(-2) + r.unsqueeze(-1) * d
+    hit_ok = s & (r < far - 0.05)
+    t = (torch.arange(int(math.ceil(far / cell)), device=xy.device, dtype=torch.float32) + 0.5) * cell
+    free = xy[..., None, None, :] + t[:, None] * d.unsqueeze(-2)
+    free_ok = t < (r.unsqueeze(-1) - cell)
+    return hit, hit_ok, free.flatten(-3, -2), free_ok.flatten(-2)
+
+
+def canopy_mask(trees: torch.Tensor, m: int, size: float, crown: float, closed: float, gen: torch.Generator,
+                patch: float = 1.0) -> torch.Tensor:
+    cell = size / m
+    c = (torch.arange(m, device=trees.device, dtype=torch.float32) + 0.5) * cell - size / 2
+    gx, gy = torch.meshgrid(c, c, indexing="ij")
+    under = torch.zeros(trees.shape[0], m, m, dtype=torch.bool, device=trees.device)
+    for chunk in trees.split(64, dim=1):
+        d = torch.hypot(gx - chunk[..., 0, None, None], gy - chunk[..., 1, None, None])
+        under |= ((d < crown) & (chunk[..., 2, None, None] > 0)).any(dim=1)
+    k = max(1, int(round(patch / cell)))
+    coarse = torch.rand(trees.shape[0], 1, -(-m // k), -(-m // k), generator=gen, device=trees.device)
+    noise = F.interpolate(coarse, scale_factor=k, mode="nearest")[:, 0, :m, :m]
+    return under & (noise < closed)
+
+
+def grid_value(grid: torch.Tensor, xy: torch.Tensor, size: float) -> torch.Tensor:
+    m = grid.shape[-1]
+    idx = torch.floor((xy + size / 2) / (size / m)).long()
+    inside = ((idx >= 0) & (idx < m)).all(-1)
+    idx = idx.clamp(0, m - 1)
+    lin = (idx[..., 0] * m + idx[..., 1]).flatten(1)
+    out = grid.flatten(1).gather(1, lin).view(idx.shape[:-1])
+    return out & inside if out.dtype == torch.bool else out * inside
 
 
 def update_map(map_heat: torch.Tensor, readings: torch.Tensor, flat: torch.Tensor, valid: torch.Tensor, thr: float):
@@ -160,3 +199,65 @@ def lidar_2d(xy: torch.Tensor, yaw: torch.Tensor, trees: torch.Tensor, rays: int
         t = proj - (r2 - perp2).clamp(min=0).sqrt()
         best = torch.minimum(best, torch.where(hit & (t > 0), t, torch.full_like(t, max_dist)).min(-1).values)
     return best
+
+
+def spot_risk(heat: torch.Tensor, wind: torch.Tensor, size: float, spot_dist: float, thr: float = 0.1,
+              reaches: tuple = (1.0, 2.0, 3.0)) -> torch.Tensor:
+    E, n = heat.shape[0], heat.shape[-1]
+    hot = (heat > thr).float().unsqueeze(1)
+    speed = wind.norm(dim=-1, keepdim=True)
+    wdir = wind / speed.clamp(min=1e-6)
+    lin = torch.linspace(-1.0, 1.0, n, device=heat.device)
+    gx, gy = torch.meshgrid(lin, lin, indexing="ij")
+    base = torch.stack([gy, gx], dim=-1).unsqueeze(0).expand(E, -1, -1, -1)
+    risk = torch.zeros_like(heat)
+    for k in reaches:
+        back = (k * spot_dist * (1.0 + speed)) * wdir * (2.0 / size)
+        grid = base - torch.stack([back[:, 1], back[:, 0]], dim=-1).view(E, 1, 1, 2)
+        src = F.grid_sample(hot, grid, mode="bilinear", padding_mode="zeros", align_corners=True).squeeze(1)
+        risk = torch.maximum(risk, src / k)
+    return torch.where(heat > thr, torch.zeros_like(risk), risk)
+
+
+def map_layers(team: torch.Tensor, ground: torch.Tensor, occ_at: int = 3, free_at: int = -2) -> torch.Tensor:
+    out = torch.zeros(team.shape, dtype=torch.int8, device=team.device)
+    out = torch.where(team <= free_at, torch.where(ground <= -1, -1, -2).to(torch.int8), out)
+    return torch.where(team >= occ_at, torch.where(ground >= occ_at, 1, 2).to(torch.int8), out)
+
+
+class StuckWatch:
+    def __init__(self, num_envs: int, robots: int, device, move: float = 0.3, hold: float = 3.0):
+        self.move, self.hold = move, hold
+        self.anchor = torch.zeros(num_envs, robots, 2, device=device)
+        self.still = torch.zeros(num_envs, robots, device=device)
+        self.calling = torch.zeros(num_envs, robots, dtype=torch.bool, device=device)
+
+    def reset(self, env_ids: torch.Tensor, xy: torch.Tensor) -> None:
+        self.anchor[env_ids] = xy
+        self.still[env_ids] = 0.0
+        self.calling[env_ids] = False
+
+    def update(self, xy: torch.Tensor, active: torch.Tensor, dt: float) -> torch.Tensor:
+        moved = (xy - self.anchor).norm(dim=-1) > self.move
+        self.anchor = torch.where((moved | ~active).unsqueeze(-1), xy, self.anchor)
+        self.still = torch.where(moved | ~active, torch.zeros_like(self.still), self.still + dt)
+        new = self.still >= self.hold
+        self.still = torch.where(new, torch.zeros_like(self.still), self.still)
+        self.calling = (self.calling | new) & ~moved & active
+        return new
+
+
+def ahead_disc(xy: torch.Tensor, yaw: torch.Tensor, dist: float, radius: float, cell: float) -> torch.Tensor:
+    k = torch.arange(-radius, radius + 1e-6, cell, device=xy.device)
+    off = torch.stack(torch.meshgrid(k, k, indexing="ij"), dim=-1).view(-1, 2)
+    off = off[off.norm(dim=-1) <= radius + 1e-6]
+    centre = xy + dist * torch.stack([torch.cos(yaw), torch.sin(yaw)], dim=-1)
+    return centre.unsqueeze(-2) + off
+
+
+def overhead(uav_xy: torch.Tensor, ugv_xy: torch.Tensor, canopy: torch.Tensor | None, size: float,
+             radius: float) -> torch.Tensor:
+    close = ((ugv_xy[:, :, None] - uav_xy[:, None]).norm(dim=-1) < radius).any(-1)
+    if canopy is None:
+        return close
+    return close & ~grid_value(canopy, ugv_xy, size)

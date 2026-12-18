@@ -1,8 +1,6 @@
 import argparse
-import ast
 import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
 
 import matplotlib
 
@@ -24,22 +22,10 @@ def load_forest():
 
 
 def terrain_cfg():
-    tree = ast.parse((SWARM / "swarm_env_cfg.py").read_text(encoding="utf-8"))
-    consts = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
-              and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("TILE", "START_XY")}
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ForestTerrainCfg")
-    values = {}
-    for node in cls.body:
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
-            if isinstance(node.value, ast.Name) and node.value.id in consts:
-                values[node.target.id] = consts[node.value.id]
-                continue
-            try:
-                values[node.target.id] = ast.literal_eval(node.value)
-            except ValueError:
-                pass
-    values["size"] = (float(consts["TILE"]), float(consts["TILE"]))
-    return SimpleNamespace(**values)
+    spec = importlib.util.spec_from_file_location("ncr_swarm_params", SWARM / "swarm_params.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.forest_cfg()
 
 
 def generate(forest, cfg, seed, rows, cols):

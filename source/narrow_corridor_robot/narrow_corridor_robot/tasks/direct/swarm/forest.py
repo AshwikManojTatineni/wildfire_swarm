@@ -74,14 +74,14 @@ def rock_count(difficulty: float, cfg) -> int:
     return int(round(_lerp(cfg.rock_density_range, difficulty) * cfg.size[0] * cfg.size[1] / 100.0))
 
 
-def _free_spot(cfg, margin: float, placed: list, gap: float):
+def _free_spot(cfg, margin: float, placed: list, gap: float, radius: float = 0.0):
     sx, sy = cfg.size
     for _ in range(50):
         x, y = np.random.uniform(margin, sx - margin), np.random.uniform(margin, sy - margin)
         cx, cy = clearing_center(cfg)
         if np.hypot(x - cx, y - cy) < cfg.clearing_radius + margin:
             continue
-        if all(np.hypot(x - px, y - py) >= gap + pr for px, py, pr in placed):
+        if all(np.hypot(x - px, y - py) >= gap + pr + radius for px, py, pr in placed):
             return x, y
     return None
 
@@ -116,7 +116,7 @@ def forest_tile(difficulty: float, cfg) -> tuple[list[trimesh.Trimesh], np.ndarr
         species = SPECIES[np.random.choice(len(SPECIES), p=p / p.sum())]
         h = np.random.uniform(lo_h, hi_h)
         r = TRUNK_RATIO[species] * h
-        spot = _free_spot(cfg, r + 0.5, placed, cfg.tree_gap)
+        spot = _free_spot(cfg, r + 0.5, placed, cfg.tree_gap, r)
         if spot is None:
             continue
         x, y = spot
@@ -128,7 +128,7 @@ def forest_tile(difficulty: float, cfg) -> tuple[list[trimesh.Trimesh], np.ndarr
     lo_r, hi_r = cfg.rock_radius_range
     for _ in range(rock_count(difficulty, cfg)):
         radius = np.random.uniform(lo_r, hi_r)
-        spot = _free_spot(cfg, radius + 0.3, placed, 0.5)
+        spot = _free_spot(cfg, radius + 0.3, placed, cfg.tree_gap, radius)
         if spot is None:
             continue
         x, y = spot

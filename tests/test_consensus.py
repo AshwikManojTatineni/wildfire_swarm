@@ -33,16 +33,47 @@ def test_exchange_spreads_one_hop_per_step_with_newest_value():
     assert m.fused("heat")[0].flatten()[5] == 0.2
 
 
-def test_occupancy_is_merged_by_or_and_reset_clears():
+def test_occupancy_layers_spread_by_radio_and_reset_clears():
     m = maps()
-    m.mark_occupied(0, torch.tensor([[[0.2, 0.2], [99.0, 0.0]]]), torch.ones(1, 2, dtype=torch.bool))
-    assert m.occ[0, 0].sum() == 1
+    now = torch.tensor([1.0])
+    m.observe(0, torch.tensor([[[0.2, 0.2], [99.0, 0.0]]]), torch.ones(1, 2, dtype=torch.bool), 3.0, now)
+    assert m.occ[0, 0].sum() == 1 and m.occ[0, 1].sum() == 0
     m.links[0, 1, 0] = True
     m.exchange()
     assert m.occ[0, 1].sum() == 1 and m.occ[0, 2].sum() == 0
     assert m.fused_occ(slice(1, 3)).sum() == 1
     m.reset(torch.tensor([0]))
     assert not m.occ.any() and (m.heat_t == -1).all()
+
+
+def test_fusion_adds_sources_once_and_lidar_beats_aerial_free():
+    m = maps()
+    cell = torch.tensor([[[0.2, 0.2]]])
+    one = torch.ones(1, 1, dtype=torch.bool)
+    for t in range(5):
+        now = torch.tensor([float(t)])
+        m.observe(0, cell, one, -1.0, now)
+        m.observe(1, cell, one, -1.0, now)
+        m.observe(2, cell, one, 3.0, now)
+        m.links[0] = True
+        m.links[0, 0, 0] = False
+        m.exchange()
+    ev = m.evidence()[0, 0]
+    assert ev.max() == 12 - 3 - 3
+    assert m.occ[0, 0].sum() == 1
+
+
+def test_poses_and_trails_travel_on_the_radio_board():
+    m = consensus.ConsensusMaps(1, 3, 4, 8.0, 1.0, "cpu", goals=1, trail=2)
+    m.reset_poses(torch.tensor([0]), torch.tensor([[[1.0, 1.0]]]))
+    m.post_poses(2, torch.tensor([[[3.0, -1.0]]]), torch.tensor([2.0]))
+    m.post_trails(0, torch.tensor([[[[1.0, 0.0], [2.0, 0.0]]]]), torch.tensor([[True]]), torch.tensor([2.0]))
+    assert torch.allclose(m.pose[0, 0, 0], torch.tensor([1.0, 1.0]))
+    m.links[0, 0, 2] = m.links[0, 2, 0] = True
+    m.exchange()
+    assert torch.allclose(m.pose[0, 0, 0], torch.tensor([3.0, -1.0]))
+    pts, ok = m.own_trails(2, torch.tensor([3.0]), 5.0)
+    assert ok.all() and torch.allclose(pts[0, 0, 1], torch.tensor([2.0, 0.0]))
 
 
 def test_smoke_drifts_downwind_and_decays_without_source():

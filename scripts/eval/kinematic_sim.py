@@ -25,26 +25,10 @@ localize = load("localize", SWARM / "localize.py")
 classical = load("classical", SWARM / "classical.py")
 
 
-def env_cfg():
-    import ast
-
-    tree = ast.parse((SWARM / "swarm_env_cfg.py").read_text(encoding="utf-8"))
-    body = list(tree.body)
-    body += [n for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SwarmEnvCfg" for n in c.body]
-    out = {}
-    for node in body:
-        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            if isinstance(node.value, ast.Name) and node.value.id in out:
-                out[node.targets[0].id] = out[node.value.id]
-                continue
-            try:
-                out[node.targets[0].id] = ast.literal_eval(node.value)
-            except ValueError:
-                pass
-    return out
+params = load("swarm_params", SWARM / "swarm_params.py")
 
 
-CFG = env_cfg()
+CFG = params.params_dict()
 
 
 def mission_start():
@@ -85,13 +69,15 @@ def forest_trees(num_envs, seed, tile=CFG["TILE"]):
 
 
 class KinematicSwarm:
-    def __init__(self, trees, tile=CFG["TILE"], n_uav=3, n_ugv=6, dt=0.1, device="cpu"):
+    def __init__(self, trees, tile=CFG["TILE"], n_uav=CFG["NUM_UAV"], n_ugv=CFG["NUM_UGV"], dt=0.1, device="cpu"):
         self.trees, self.tile, self.dt, self.device = trees.to(device), tile, dt, device
         self.E, self.nu, self.ng = trees.shape[0], n_uav, n_ugv
         self.use_goals = True
         self.R = n_uav + n_ugv
         self.start = torch.tensor(mission_start(), device=device)
-        self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=CFG["fire_spread_prob"])
+        self.fire = fire_mod.FireGrid(self.E, tile, 1.0, device, spread_prob=CFG["fire_spread_prob"],
+                                      model=CFG["fire_model"], ca_period_s=CFG["fire_ca_period"],
+                                      spot_rate=CFG["fire_spot_rate"], spot_dist=CFG["fire_spot_dist"])
         keys = ("num_ignitions", "ignition_min_radius", "new_zone_prob", "max_zones", "reach_radius",
                 "priority_radius", "suppress_radius", "suppress_rate", "dwell_speed", "comm_loss", "smoke_tau",
                 "uav_max_speed", "goal_ttl", "ignition_edge", "thermal_ground_z")
@@ -99,7 +85,14 @@ class KinematicSwarm:
         self.c.update(sections=CFG["SECTIONS"], footprint=6.0, lidar_rays=CFG["LIDAR_SCAN"], lidar_range=10.0,
                       wind=CFG["wind_speed_range"], uav_alt=10.0)
         self.maps = consensus.ConsensusMaps(self.E, self.R, self.fire.n, tile, classical.GRID, device,
-                                            goals=n_ugv, occ_min=CFG["occ_min_hits"], decay=CFG["occ_decay"])
+                                            goals=n_ugv, trail=classical.TRAIL_LEN)
+        gen = torch.Generator(device=device).manual_seed(5)
+        self.canopy = mission.canopy_mask(self.trees, self.maps.m, tile, CFG["canopy_crown"], CFG["canopy_closed"],
+                                          gen)
+        half = CFG["thermal_size"] / 2
+        g = torch.arange(-half, half + 1e-9, CFG["thermal_resolution"], device=device)
+        self.thermal_grid = torch.stack(torch.meshgrid(g, g, indexing="ij"), -1).view(-1, 2)
+        self.trail_tick = -1
         air = torch.arange(self.R, device=device) < n_uav
         self.ranges = torch.where(air[:, None] & air[None], CFG["comm_range_air"],
                                   torch.where(air[:, None] | air[None], CFG["comm_range_air_ground"],
@@ -131,6 +124,12 @@ class KinematicSwarm:
         self.wind = speed[:, None] * torch.stack([torch.cos(heading), torch.sin(heading)], -1)
         self.smoke = torch.zeros_like(self.fire.intensity)
         self.maps.reset(torch.arange(E, device=dev))
+        self.maps.reset_poses(torch.arange(E, device=dev), self.ugv_xy)
+        self.trail_tick = -1
+        self.stuck = mission.StuckWatch(E, self.ng, dev, CFG["stuck_move"], CFG["stuck_hold"])
+        self.stuck_events = torch.zeros(E, device=dev)
+        self.trail = torch.zeros(E, self.ng, classical.TRAIL_LEN, 2, device=dev)
+        self.trail_ok = torch.zeros(E, self.ng, dtype=torch.bool, device=dev)
         self.map_heat = torch.zeros_like(self.fire.intensity)
         self.known = torch.zeros_like(self.fire.intensity, dtype=torch.bool)
         self.ones = torch.ones_like(self.fire.intensity)
@@ -164,15 +163,22 @@ class KinematicSwarm:
     def _sense(self):
         m, n, tile = self.maps, self.fire.n, self.tile
         now = torch.full((self.E,), self.t, device=self.device)
-        m.decay()
         source = torch.where(self.fire.burning(), self.fire.intensity, torch.zeros_like(self.fire.intensity))
         self.smoke = mission.smoke_step(self.smoke, source, self.wind, self.dt, tile, self.c["smoke_tau"])
         heat = self.fire.intensity.flatten(1)
         for i in range(self.nu):
             flat, valid = mission.cells_around(self.uav_xy[:, i], self.square, n, 1.0, tile)
             m.write("heat", i, flat, heat.gather(1, flat), valid, now)
-            seen = ((self.tree_xy - self.uav_xy[:, i, None]).abs() <= self.c["footprint"]).all(-1) & self.tree_ok
-            m.mark_occupied(i, self.tree_xy, seen, persistent=True)
+            pts = self.uav_xy[:, i, None] + self.thermal_grid
+            gap = (pts[:, :, None] - self.trees[:, None, :, :2]).norm(dim=-1) - self.trees[:, None, :, 2]
+            top = ((gap < 0) & self.tree_ok[:, None]).any(-1)
+            z = torch.where(top, torch.full_like(gap[..., 0], 5.0), torch.zeros_like(gap[..., 0]))
+            err = torch.randn(self.E, 1, 2, device=self.device) * 0.6 * CFG["uav_gps_sigma"]
+            seen = ~mission.grid_value(self.canopy, pts, tile)
+            local = torch.cat([pts + err, z.unsqueeze(-1)], -1)
+            xy, occ, ground = mission.thermal_evidence(local, CFG["thermal_ground_z"], seen)
+            m.observe(i, xy, occ, CFG["thermal_top_w"], now)
+            m.observe(i, xy, ground, CFG["thermal_ground_w"], now)
         rng = mission.lidar_2d(self.ugv_xy, self.ugv_yaw, self.trees, self.c["lidar_rays"], self.c["lidar_range"])
         ang = self.ugv_yaw[..., None] + torch.linspace(-np.pi, np.pi, self.c["lidar_rays"] + 1,
                                                        device=self.device)[:-1]
@@ -181,12 +187,30 @@ class KinematicSwarm:
         ok = rng < self.c["lidar_range"] - 0.05
         if self.t > 0:
             self.loc.predict(self.ugv_vel, self.dt)
-            self.loc.gps(self.ugv_xy, self.dt)
-            self.loc.match(m.aerial[:, self.nu:], rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, tile)
+            if CFG["ugv_gps"]:
+                self.loc.gps(self.ugv_xy, self.dt)
+            self.loc.match(m.occ_of(slice(self.nu, None)), rel[:, :, ::5], ok[:, :, ::5], m.occ_cell, tile)
+            seen = mission.overhead(self.uav_xy, self.ugv_xy, self.canopy, tile, CFG["assist_radius"])
+            self.loc.fix(self.ugv_xy, seen, 0.6 * CFG["uav_gps_sigma"], CFG["assist_gain"])
         est = self.loc.xy
         self.loc_err += self.loc.error(self.ugv_xy) * self.dt
+        hit, hit_ok, free, free_ok = mission.lidar_evidence(est, rng, ang, ok, self.c["lidar_range"], m.occ_cell,
+                                                            CFG["lidar_every"])
+        body = torch.ones(self.E, 1, dtype=torch.bool, device=self.device)
         for i in range(self.ng):
-            m.mark_occupied(self.nu + i, est[:, i, None] + rel[:, i], ok[:, i])
+            m.observe(self.nu + i, free[:, i], free_ok[:, i], CFG["lidar_free_w"], now)
+            m.observe(self.nu + i, est[:, i:i + 1], body, CFG["lidar_free_w"], now)
+            m.observe(self.nu + i, hit[:, i], hit_ok[:, i], CFG["lidar_hit_w"], now)
+        goal, goal_ok, _ = m.own_goals(self.nu, now, self.c["goal_ttl"])
+        active = goal_ok & ((goal - est).norm(dim=-1) > 2.5)
+        new = self.stuck.update(est, active, self.dt)
+        self.stuck_events += new.sum(1).float()
+        if new.any():
+            spot = mission.ahead_disc(est, self.ugv_yaw, CFG["stuck_ahead"], CFG["stuck_radius"], m.occ_cell)
+            for i in range(self.ng):
+                m.observe(self.nu + i, spot[:, i], new[:, i:i + 1].expand(-1, spot.shape[2]), CFG["lidar_hit_w"], now)
+        m.post_poses(self.nu, est, now)
+        m.post_help(self.nu, est, self.stuck.calling, now)
         xy = torch.cat([self.uav_xy, est], dim=1)
         flat, valid = mission.cells_around(xy, self.here, n, 1.0, tile)
         sensed = mission.sample_field(self.smoke, xy, tile).clamp(min=0)
@@ -194,7 +218,7 @@ class KinematicSwarm:
             m.write("smoke", r, flat[:, r], sensed[:, r:r + 1], valid[:, r], now)
         for i in range(self.nu):
             prio = mission.spread_priority(m.heat[:, i], self.known, self.ones, HOT)
-            goal, ok = classical.dispatch(prio, self.fire.centers, est, m.goal[:, i])
+            goal, ok = classical.dispatch(prio, self.fire.centers, m.pose[:, i], m.goal[:, i])
             m.post_goals(i, goal, ok, now)
         m.connect(torch.cat([self.uav_xy, self.ugv_xy], dim=1), self.ranges,
                   self.fire.draw(self.E, self.R, self.R) < self.c["comm_loss"])
@@ -204,15 +228,30 @@ class KinematicSwarm:
         self.amr_heat = m.fused("heat", slice(self.nu, None))
         self.priority = mission.spread_priority(self.amr_heat, self.known, self.ones, HOT)
         self.goal, self.goal_ok, _ = m.own_goals(self.nu, now, self.c["goal_ttl"])
+        tick = int(self.t / CFG["trail_period"] + 1e-6)
+        if tick != self.trail_tick:
+            self.trail_tick = tick
+            i = tick % self.nu
+            occ, free_map = m.map_of(i)
+            fresh = (m.goal_t[:, i] >= 0) & (self.t - m.goal_t[:, i] < self.c["goal_ttl"])
+            pts, reach = classical.trails(occ, free_map, m.pose[:, i], m.goal[:, i], tile,
+                                          fire=m.heat[:, i] > HOT)
+            m.post_trails(i, pts, fresh & reach, now)
+        self.trail, self.trail_ok = m.own_trails(self.nu, now, CFG["trail_ttl"])
+        self.help, self.help_ok = m.help_calls(slice(0, self.nu), now, CFG["help_ttl"])
 
     def team(self):
         now = torch.full((self.E,), self.t, device=self.device)
         uav = slice(0, self.nu)
+        amr = slice(self.nu, None)
         return classical.Team(self.loc.xy, self.ugv_yaw, self.ugv_vel, self.uav_xy, self.amr_heat, self.priority,
-                              self.cover, self.fire.centers, self.maps.fused_occ(), self.tile,
+                              self.cover, self.fire.centers, self.maps.fused_occ(amr), self.tile,
                               mission.smoke_sense(self.smoke, self.uav_xy, self.tile), self.wind,
                               self.goal if self.use_goals else None, self.goal_ok if self.use_goals else None,
-                              self.maps.fused("heat", uav), self.maps.age("heat", now, uav))
+                              self.maps.fused("heat", uav), self.maps.age("heat", now, uav), None,
+                              self.maps.fused_free(amr), self.trail if self.use_goals else None,
+                              self.trail_ok if self.use_goals else None,
+                              self.help if self.use_goals else None, self.help_ok if self.use_goals else None)
 
     def step(self, ugv_act, uav_act):
         dt, c = self.dt, self.c
@@ -225,6 +264,11 @@ class KinematicSwarm:
         hit = (gap < 0.15).any(-1)
         self.collisions += hit.sum(1).float()
         new = torch.where(hit.unsqueeze(-1), self.ugv_xy, new)
+        pair = (new[:, :, None] - self.ugv_xy[:, None]).norm(dim=-1)
+        pair = pair + torch.eye(self.ng, device=self.device) * 1e3
+        closer = pair < (self.ugv_xy[:, :, None] - self.ugv_xy[:, None]).norm(dim=-1)
+        bump = ((pair < 0.7) & closer).any(-1)
+        new = torch.where(bump.unsqueeze(-1), self.ugv_xy, new)
         self.ugv_vel = (new - self.ugv_xy) / dt
         self.ugv_xy = new
         step = uav_act.clamp(-1, 1) * self.c["uav_max_speed"] * dt
@@ -238,7 +282,7 @@ class KinematicSwarm:
         self._add_zones(ids, self.fire.ignite(ids, 1, c["ignition_min_radius"], start, score[ids],
                                               edge=c["ignition_edge"]))
         self.zones[ids] += 1
-        self.fire.step(dt)
+        self.fire.step(dt, self.wind)
         dwell = self.ugv_vel.norm(dim=-1) < c["dwell_speed"]
         self.fire.suppress(self.ugv_xy, dwell, c["suppress_radius"], c["suppress_rate"] * dt)
         self._sense()
@@ -252,6 +296,11 @@ class KinematicSwarm:
                                  self.t_all)
         out = ~self.fire.burning().flatten(1).any(1)
         self.t_out = torch.where(out & ~torch.isfinite(self.t_out), torch.full_like(self.t_out, self.t), self.t_out)
+
+    def _map(self, k):
+        ev = self.maps.team_evidence()[k]
+        return mission.map_layers(ev, self.maps.team_evidence(slice(self.nu, None))[k], consensus.OCC_AT,
+                                  consensus.FREE_AT).numpy()
 
     def frame(self, k=0, planner=None):
         uav_goal = getattr(planner, "uav_goal", None)
@@ -269,6 +318,10 @@ class KinematicSwarm:
             "cover": self.cover[k].numpy().copy(),
             "smoke": np.clip(np.log1p(self.smoke[k].numpy()) / 3.0, 0, 1).astype(np.float16),
             "occ": self.maps.fused_occ()[k].numpy().copy(),
+            "map": self._map(k),
+            "ugv_trail": self.trail[k].numpy().astype(np.float32),
+            "ugv_trail_ok": self.trail_ok[k].numpy().copy(),
+            "ugv_help": self.help_ok[k].numpy().copy(),
             "links": self.maps.links[k].numpy().copy(),
         }
 
